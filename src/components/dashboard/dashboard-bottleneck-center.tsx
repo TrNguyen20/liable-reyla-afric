@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { number, type QTItem } from '@/lib/dynamo-data';
 import { formatVendorName } from '@/lib/dynamo-auth';
-import { JobTicketButton } from '@/components/job-ticket';
+import { JobTicketLauncher as JobTicketButton } from '@/components/job-ticket-launcher';
 import { LotUpdateButton } from '@/components/lot-update-dialog';
 
 export type BottleneckTab = 'all' | 'overdue' | 'due_soon' | 'missing_due' | 'sync_error';

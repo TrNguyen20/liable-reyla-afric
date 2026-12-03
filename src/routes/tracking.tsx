@@ -2,7 +2,10 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, useRef, useCallback, memo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { JobTicketButton, BatchJobTicketModal } from '@/components/job-ticket';
+import {
+  JobTicketLauncher as JobTicketButton,
+  BatchJobTicketLauncher as BatchJobTicketModal,
+} from '@/components/job-ticket-launcher';
 import { LotUpdateButton } from '@/components/lot-update-dialog';
 import { auditFor, failedSyncIds, appendAudit } from '@/lib/dynamo-workflow';
 import {
@@ -54,6 +57,7 @@ import { date, dateTime, parseFlexibleDate, money, number, type QTItem, type Sta
 import { formatVendorName, canViewPricing } from '@/lib/dynamo-auth';
 import { updateLotProgress } from '@/lib/auth.functions';
 import { isMaterialEquivalent } from '@/lib/materials-data';
+import { aggregateTrackingFilterData } from '@/lib/performance-aggregations';
 import {
   hasValidDue,
   isDone,
@@ -1154,73 +1158,17 @@ function Tracking() {
     playAudioCue('beep');
   };
 
-  // Distinct values extracted from dataset
-  const allMaterials = useMemo(() => {
-    const set = new Set<string>();
-    all.forEach((i) => {
-      if (i.vat_lieu && i.vat_lieu !== '—') set.add(i.vat_lieu);
-    });
-    return Array.from(set).sort();
-  }, [all]);
-
-  const allVendors = useMemo(() => {
-    const set = new Set<string>();
-    all.forEach((i) => {
-      if (i.cty_QT) set.add(String(i.cty_QT));
-    });
-    return Array.from(set).sort();
-  }, [all]);
-
-  const workshops = useMemo(() => [...new Set(all.map((i) => i.phong_sx))].sort(), [all]);
-  const countriesList = useMemo(() => [...new Set(all.map((i) => i.quoc_gia || 'Vietnam'))].sort(), [all]);
-  const targetItemsList = useMemo(() => [...new Set(all.map((i) => i.doi_tuong_hang || '—'))].sort(), [all]);
-  const sheetStatusesList = useMemo(() => [...new Set(all.map((i) => i.trang_thai || i.TrangThai))].sort(), [all]);
+  const {
+    allMaterials,
+    allVendors,
+    workshops,
+    countriesList,
+    targetItemsList,
+    sheetStatusesList,
+    counts,
+  } = useMemo(() => aggregateTrackingFilterData(all, logisticsOf, qcOf), [all]);
   const vendorStatusesList = useMemo(() => ['WAIT', 'HEAT', 'DONE'], []);
   const vendorQcVerdictsList = useMemo(() => ['PASS', 'FAIL', 'PENDING'], []);
-
-  // Single-pass O(N) aggregation: computes all badge counts across 25,638 items in ~3ms
-  const counts = useMemo(() => {
-    const ws: Record<string, number> = {};
-    const mat: Record<string, number> = {};
-    const ven: Record<string, number> = {};
-    const log: Record<string, number> = {};
-    const qc: Record<string, number> = {};
-    const country: Record<string, number> = {};
-    const targetItem: Record<string, number> = {};
-    const sheetStatus: Record<string, number> = {};
-    const vendorQc: Record<string, number> = {};
-    const vendorStatus: Record<string, number> = {};
-
-    for (let i = 0; i < all.length; i++) {
-      const it = all[i];
-      if (!it) continue;
-      ws[it.phong_sx] = (ws[it.phong_sx] || 0) + 1;
-      const v = String(it.cty_QT);
-      ven[v] = (ven[v] || 0) + 1;
-      const m = it.vat_lieu || '—';
-      mat[m] = (mat[m] || 0) + 1;
-      const l = logisticsOf(it);
-      log[l] = (log[l] || 0) + 1;
-      const q = qcOf(it);
-      qc[q] = (qc[q] || 0) + 1;
-
-      const c = it.quoc_gia || 'Vietnam';
-      country[c] = (country[c] || 0) + 1;
-
-      const tg = it.doi_tuong_hang || '—';
-      targetItem[tg] = (targetItem[tg] || 0) + 1;
-
-      const st = it.trang_thai || it.TrangThai;
-      sheetStatus[st] = (sheetStatus[st] || 0) + 1;
-
-      const vqc = it.ncc_ket_qua_qc || 'PENDING';
-      vendorQc[vqc] = (vendorQc[vqc] || 0) + 1;
-
-      const vst = it.ncc_tatus || 'WAIT';
-      vendorStatus[vst] = (vendorStatus[vst] || 0) + 1;
-    }
-    return { ws, mat, ven, log, qc, country, targetItem, sheetStatus, vendorQc, vendorStatus };
-  }, [all]);
 
   // Comprehensive table filtering and sorting
   const rows = useMemo(() => {

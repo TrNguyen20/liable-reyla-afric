@@ -19,8 +19,12 @@ import { formatVendorName, canViewPricing } from '@/lib/dynamo-auth';
 import { isMaterialEquivalent } from '@/lib/materials-data';
 import { StatusDot } from './dashboard';
 import { LotUpdateButton } from '@/components/lot-update-dialog';
-import { JobTicketButton, BatchJobTicketModal } from '@/components/job-ticket';
+import {
+  JobTicketLauncher as JobTicketButton,
+  BatchJobTicketLauncher as BatchJobTicketModal,
+} from '@/components/job-ticket-launcher';
 import { daysOver, isDueSoon, isMissingDue, isOverdue, isOpen, isDone } from '@/lib/dynamo-rules';
+import { aggregateLotMetrics } from '@/lib/performance-aggregations';
 
 const dueTag = (i: QTItem, t?: (k: string, p?: any) => string) =>
   isOverdue(i)
@@ -124,24 +128,22 @@ function Orders() {
 
   const shown = filteredRows.slice(0, ROW_LIMIT);
   const first = allRows[0];
-  const total = allRows.reduce((a, i) => a + i.thanh_tien, 0);
-  const totalPcs = allRows.reduce((a, i) => a + i.so_luong, 0);
-  const totalKg = allRows.reduce((a, i) => a + i.kg_Lot, 0);
-  const visibleGroups = groups.slice(0, LIST_LIMIT);
-
-  const doneLots = allRows.filter((r) => isDone(r)).length;
-  const progressPercent = allRows.length > 0 ? Math.round((doneLots / allRows.length) * 100) : 0;
-
-  const counts = useMemo(
-    () => ({
-      all: allRows.length,
-      overdue: allRows.filter((r) => isOverdue(r)).length,
-      due_soon: allRows.filter((r) => isDueSoon(r)).length,
-      open: allRows.filter((r) => isOpen(r)).length,
-      done: allRows.filter((r) => isDone(r)).length,
-    }),
+  const orderMetrics = useMemo(
+    () => aggregateLotMetrics(allRows, { isDone, isOverdue, isDueSoon, isOpen }),
     [allRows],
   );
+  const { total, totalPcs, totalKg, doneLots } = orderMetrics;
+  const visibleGroups = groups.slice(0, LIST_LIMIT);
+
+  const progressPercent = allRows.length > 0 ? Math.round((doneLots / allRows.length) * 100) : 0;
+
+  const counts = {
+    all: orderMetrics.totalLots,
+    overdue: orderMetrics.overdueLots,
+    due_soon: orderMetrics.dueSoonLots,
+    open: orderMetrics.openLots,
+    done: orderMetrics.doneLots,
+  };
 
   const exportCsv = () => {
     const keys: (keyof QTItem)[] = [

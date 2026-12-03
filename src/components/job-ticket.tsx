@@ -795,6 +795,9 @@ export interface JobTicketButtonProps {
   siblingItems?: QTItem[];
   onItemChange?: (item: QTItem) => void;
   disabled?: boolean;
+  openOnMount?: boolean;
+  hideTrigger?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function JobTicketButton({
@@ -804,9 +807,16 @@ export function JobTicketButton({
   siblingItems,
   onItemChange,
   disabled = false,
+  openOnMount = false,
+  hideTrigger = false,
+  onOpenChange,
 }: JobTicketButtonProps) {
   const { t } = useTranslation();
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(openOnMount);
+  const updateOpen = React.useCallback((next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  }, [onOpenChange]);
   const [activeItem, setActiveItem] = React.useState<QTItem>(item);
   const [ticketFormat, setTicketFormat] = React.useState<"a4" | "pallet">("a4");
   const [zoomLevel, setZoomLevel] = React.useState<"fit" | "75" | "90" | "100">("fit");
@@ -929,31 +939,33 @@ export function JobTicketButton({
 
   return (
     <>
-      {variant === "icon" ? (
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => !disabled && setOpen(true)}
-          title={t("ticket.printFor", { itemCode: item.ma_hang }) || `In phiếu gia công ${item.ma_hang}`}
-          aria-label={t("ticket.openFor", { itemCode: item.ma_hang }) || `Mở phiếu giao nhận ${item.ma_hang}`}
-          className="inline-flex size-7 items-center justify-center rounded-xs text-primary transition-colors hover:bg-primary/10 active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          <Download size={15} />
-        </button>
-      ) : (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={disabled}
-          onClick={() => !disabled && setOpen(true)}
-          className="gap-1.5 text-xs font-semibold cursor-pointer rounded-xs"
-        >
-          <Download size={14} /> In phiếu lệnh A4
-        </Button>
+      {!hideTrigger && (
+        variant === "icon" ? (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => !disabled && updateOpen(true)}
+            title={t("ticket.printFor", { itemCode: item.ma_hang }) || `In phiếu gia công ${item.ma_hang}`}
+            aria-label={t("ticket.openFor", { itemCode: item.ma_hang }) || `Mở phiếu giao nhận ${item.ma_hang}`}
+            className="inline-flex size-7 items-center justify-center rounded-xs text-primary transition-colors hover:bg-primary/10 active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Download size={15} />
+          </button>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled}
+            onClick={() => !disabled && updateOpen(true)}
+            className="gap-1.5 text-xs font-semibold cursor-pointer rounded-xs"
+          >
+            <Download size={14} /> In phiếu lệnh A4
+          </Button>
+        )
       )}
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={updateOpen}>
         <DialogContent
           className="job-ticket-dialog max-h-[96vh] w-[96vw] max-w-5xl overflow-hidden p-0 flex flex-col rounded-xl sm:rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xl bg-white dark:bg-card [&>button:last-child]:hidden"
           style={{ borderRadius: "12px" }}
@@ -1063,7 +1075,7 @@ export function JobTicketButton({
               </Button>
               <button
                 type="button"
-                onClick={() => setOpen(false)}
+                onClick={() => updateOpen(false)}
                 className="w-7 h-7 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-muted flex items-center justify-center text-sm transition cursor-pointer"
                 title={t("close") || "Đóng (Esc)"}
               >

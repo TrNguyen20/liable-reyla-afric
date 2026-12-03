@@ -1,0 +1,1 @@
+Keep non-default locale dictionaries and print-studio UI behind dynamic imports; load them only when their language or print action is selected, preserving a lean first request.

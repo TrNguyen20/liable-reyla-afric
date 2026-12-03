@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { aggregateLotMetrics, aggregateTrackingFilterData } from '@/lib/performance-aggregations';
+import {
+  aggregateDashboardTotals,
+  aggregateLotMetrics,
+  aggregateTrackingFilterData,
+} from '@/lib/performance-aggregations';
 
 describe('MES performance aggregations', () => {
   it('calculates amount, weight, quantity, and status totals in one result', () => {
@@ -9,6 +13,7 @@ describe('MES performance aggregations', () => {
       { thanh_tien: 25, don_vi_tinh: 'pcs', kg_Lot: 0, kg_lot: 0, so_luong: 3, state: 'soon' },
     ];
 
+    const dashboardTotals = aggregateDashboardTotals(lots);
     const result = aggregateLotMetrics(lots, {
       isDone: (lot) => lot.state === 'done',
       isOverdue: (lot) => lot.state === 'overdue',
@@ -16,10 +21,11 @@ describe('MES performance aggregations', () => {
       isOpen: (lot) => lot.state !== 'done',
     });
 
+    expect(dashboardTotals).toEqual({ totalCost: 225, totalKg: 4.5, totalPcs: 9 });
     expect(result).toEqual({
       totalLots: 3,
-      totalAmount: 225,
-      totalKg: 5.25,
+      total: 225,
+      totalKg: 4.5,
       totalPcs: 11,
       doneLots: 1,
       overdueLots: 1,
@@ -54,7 +60,7 @@ describe('MES performance aggregations', () => {
     expect(result.workshops).toEqual(['INSERT', 'PIN']);
     expect(result.countriesList).toEqual(['Japan', 'Vietnam']);
     expect(result.targetItemsList).toEqual(['INSERT', 'PIN']);
-    expect(result.sheetStatusesList).toEqual(['Đã tạo', 'Đang tại Vendor']);
+    expect(result.sheetStatusesList).toEqual(['Đang tại Vendor', 'Đã tạo']);
     expect(result.counts.ws).toEqual({ PIN: 1, INSERT: 1 });
     expect(result.counts.ven).toEqual({ 'Vendor A': 2 });
     expect(result.counts.log).toEqual({ STOCKED: 1, TRANSIT: 1 });

@@ -13,53 +13,39 @@ import viOrders from './locales/vi/orders.json';
 import viSync from './locales/vi/sync.json';
 import viTelemetry from './locales/vi/telemetry.json';
 
-// Import English dictionaries
-import enCommon from './locales/en/common.json';
-import enNav from './locales/en/nav.json';
-import enTracking from './locales/en/tracking.json';
-import enDashboard from './locales/en/dashboard.json';
-import enOrders from './locales/en/orders.json';
-import enSync from './locales/en/sync.json';
-import enTelemetry from './locales/en/telemetry.json';
+type LocaleDictionary = Record<string, any>;
 
-// Import Japanese dictionaries
-import jaCommon from './locales/ja/common.json';
-import jaNav from './locales/ja/nav.json';
-import jaTracking from './locales/ja/tracking.json';
-import jaDashboard from './locales/ja/dashboard.json';
-import jaOrders from './locales/ja/orders.json';
-import jaSync from './locales/ja/sync.json';
-import jaTelemetry from './locales/ja/telemetry.json';
-
-const dictionaries: Record<Locale, Record<string, any>> = {
-  vi: {
-    common: viCommon,
-    nav: viNav,
-    tracking: viTracking,
-    dashboard: viDashboard,
-    orders: viOrders,
-    sync: viSync,
-    telemetry: viTelemetry,
-  },
-  en: {
-    common: enCommon,
-    nav: enNav,
-    tracking: enTracking,
-    dashboard: enDashboard,
-    orders: enOrders,
-    sync: enSync,
-    telemetry: enTelemetry,
-  },
-  ja: {
-    common: jaCommon,
-    nav: jaNav,
-    tracking: jaTracking,
-    dashboard: jaDashboard,
-    orders: jaOrders,
-    sync: jaSync,
-    telemetry: jaTelemetry,
-  },
+const vietnameseDictionary: LocaleDictionary = {
+  common: viCommon,
+  nav: viNav,
+  tracking: viTracking,
+  dashboard: viDashboard,
+  orders: viOrders,
+  sync: viSync,
+  telemetry: viTelemetry,
 };
+
+const localeLoaders: Partial<Record<Locale, () => Promise<LocaleDictionary>>> = {
+  en: () => import('./locales/en').then((module) => module.default),
+  ja: () => import('./locales/ja').then((module) => module.default),
+};
+
+const localePromises: Partial<Record<Locale, Promise<LocaleDictionary>>> = {};
+
+function loadLocaleDictionary(locale: Locale): Promise<LocaleDictionary> {
+  const cached = localePromises[locale];
+  if (cached) return cached;
+
+  const loader = localeLoaders[locale];
+  if (!loader) return Promise.resolve(vietnameseDictionary);
+
+  const promise = loader().catch((error: unknown) => {
+    delete localePromises[locale];
+    throw error;
+  });
+  localePromises[locale] = promise;
+  return promise;
+}
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
@@ -92,8 +78,24 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     return DEFAULT_LOCALE;
   });
 
+  const [dictionaries, setDictionaries] = useState<Partial<Record<Locale, LocaleDictionary>>>(() => ({
+    vi: vietnameseDictionary,
+  }));
+
+  const loadLocale = useCallback((next: Locale) => {
+    if (next === 'vi' || dictionaries[next]) return;
+    void loadLocaleDictionary(next)
+      .then((dictionary) => {
+        setDictionaries((current) =>
+          current[next] ? current : { ...current, [next]: dictionary },
+        );
+      })
+      .catch(() => undefined);
+  }, [dictionaries]);
+
   const setLocale = useCallback((next: Locale) => {
     if (!SUPPORTED_LOCALES.includes(next)) return;
+    loadLocale(next);
     setLocaleState(next);
     try {
       if (typeof window !== 'undefined') {
@@ -102,7 +104,11 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
         document.documentElement.lang = next;
       }
     } catch {}
-  }, []);
+  }, [loadLocale]);
+
+  useEffect(() => {
+    loadLocale(locale);
+  }, [locale, loadLocale]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -178,7 +184,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
       return result;
     },
-    [locale],
+    [dictionaries, locale],
   );
 
   const value = useMemo<I18nContextValue>(

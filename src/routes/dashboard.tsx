@@ -31,7 +31,7 @@ import {
 import { useDynamo } from '@/components/dynamo-shell';
 import { useTranslation } from '@/i18n';
 import { LotUpdateButton } from '@/components/lot-update-dialog';
-import { JobTicketButton } from '@/components/job-ticket';
+import { JobTicketLauncher as JobTicketButton } from '@/components/job-ticket-launcher';
 import { money, number, type QTItem } from '@/lib/dynamo-data';
 import { canViewPricing, formatVendorName, getVendorScope } from '@/lib/dynamo-auth';
 import {
@@ -48,6 +48,7 @@ import {
 } from '@/lib/dynamo-rules';
 import { failedSyncIds } from '@/lib/dynamo-workflow';
 import { computeMetallurgyAnalytics } from '@/lib/metallurgy-engine';
+import { aggregateDashboardTotals, aggregateLotMetrics } from '@/lib/performance-aggregations';
 
 export const Route = createFileRoute('/dashboard')({
   head: () => ({
@@ -171,9 +172,8 @@ function Dashboard() {
   const hasPricing = canViewPricing(role);
 
   // 1. ALL-TIME METRICS (All filtered data across all periods - Baseline anchor)
-  const allTimeCost = useMemo(() => filtered.reduce((sum, r) => sum + (r.thanh_tien || 0), 0), [filtered]);
-  const allTimeKg = useMemo(() => filtered.filter((r) => r.don_vi_tinh === 'Kg').reduce((sum, r) => sum + (r.kg_Lot || r.kg_lot || 0), 0), [filtered]);
-  const allTimePcs = useMemo(() => filtered.filter((r) => r.don_vi_tinh === 'pcs').reduce((sum, r) => sum + (r.so_luong || 0), 0), [filtered]);
+  const allTimeMetrics = useMemo(() => aggregateDashboardTotals(filtered), [filtered]);
+  const { totalCost: allTimeCost, totalKg: allTimeKg, totalPcs: allTimePcs } = allTimeMetrics;
 
   // 2. PERIOD METRICS (Filtered by period dropdown - Memoized Single-Pass O(N))
   const periodMetrics = useMemo(() => {
@@ -412,15 +412,16 @@ function Dashboard() {
 
     const results = [];
     for (const [orderNo, lots] of groups.entries()) {
-      const totalLots = lots.length;
-      const stockedLots = lots.filter(isDone).length;
+      const metrics = aggregateLotMetrics(lots, { isDone, isOverdue, isDueSoon });
+      const totalLots = metrics.totalLots;
+      const stockedLots = metrics.doneLots;
       const open = totalLots - stockedLots;
       if (open === 0) continue;
 
-      const overdueCount = lots.filter((lot) => isOverdue(lot)).length;
-      const soonCount = lots.filter((lot) => isDueSoon(lot)).length;
-      const totalCost = lots.reduce((sum, r) => sum + (r.thanh_tien || 0), 0);
-      const riskCost = lots.filter((lot) => isOverdue(lot)).reduce((sum, r) => sum + (r.thanh_tien || 0), 0);
+      const overdueCount = metrics.overdueLots;
+      const soonCount = metrics.dueSoonLots;
+      const totalCost = metrics.total;
+      const riskCost = metrics.riskAmount;
 
       const riskScore = overdueCount * 3 + soonCount * 1.5;
       if (riskScore > 0) {
