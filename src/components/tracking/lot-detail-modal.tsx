@@ -28,7 +28,7 @@ import {
 import { formatVendorName, canViewPricing, type Role } from '@/lib/dynamo-auth';
 import { auditFor, appendAudit } from '@/lib/dynamo-workflow';
 import { playAudioCue } from '@/lib/audio-cues';
-import { JobTicketButton } from '@/components/job-ticket';
+import { JobTicketLauncher as JobTicketButton } from '@/components/job-ticket-launcher';
 import { DateCell } from '@/components/tracking/date-cell';
 import { CountryCellBadge } from '@/components/common/vietnam-flag';
 import { FileLightboxModal } from '@/components/tracking/file-lightbox-modal';

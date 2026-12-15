@@ -5,7 +5,7 @@ import type { ColumnKey } from '@/routes/tracking';
 import { CountryCellBadge } from '@/components/common/vietnam-flag';
 import { AttachmentCell } from '@/components/tracking/attachment-field';
 import { DateCell } from '@/components/tracking/date-cell';
-import { JobTicketButton } from '@/components/job-ticket';
+import { JobTicketLauncher as JobTicketButton } from '@/components/job-ticket-launcher';
 import type { Role } from '@/lib/dynamo-auth';
 import { date, dateTime, money, number } from '@/lib/dynamo-data';
 import { PenLine } from 'lucide-react';
