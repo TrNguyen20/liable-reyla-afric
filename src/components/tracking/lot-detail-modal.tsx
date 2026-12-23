@@ -599,11 +599,12 @@ export function LotDetailModal({
     }
 
     appendAudit({
-      lotId: item.ID_Key,
+      ID_Key: item.ID_Key,
       user: isAdmin ? 'Admin' : role,
       role,
       changes,
       reason: editReason.trim() || t('tracking.lotDetail.auditReasonDefault') || 'Cập nhật trực tiếp từ cửa sổ chi tiết lô',
+      result: 'ok',
     });
 
     onUpdate(patch);

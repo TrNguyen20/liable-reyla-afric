@@ -21,6 +21,8 @@ export type DeltaRecord = {
 
 type ServerLiveStore = {
   items: QTItem[];
+  idToIndex: Map<string, number>;
+  customUrl?: string | undefined;
   version: number;
   lastModified: string;
   lastGooglePull: string;
@@ -33,6 +35,7 @@ type ServerLiveStore = {
 const g = globalThis as { __dynamoServerLiveStore?: ServerLiveStore };
 const store: ServerLiveStore = (g.__dynamoServerLiveStore ??= {
   items: [],
+  idToIndex: new Map<string, number>(),
   version: 1,
   lastModified: new Date().toISOString(),
   lastGooglePull: '',
@@ -41,21 +44,36 @@ const store: ServerLiveStore = (g.__dynamoServerLiveStore ??= {
   lastRemoteCheck: 0,
 });
 
+function rebuildServerIndex(): void {
+  const map = new Map<string, number>();
+  for (let i = 0; i < store.items.length; i++) {
+    const id = store.items[i]?.ID_Key;
+    if (id) map.set(id, i);
+  }
+  store.idToIndex = map;
+}
+
 /**
  * Retrieve the current in-memory dataset from server.
- * Seeds from Google Sheets on initial boot or if forceGoogle is requested.
+ * Seeds from Google Sheets on initial boot, when customUrl changes, or if forceGoogle is requested.
  */
-export async function getLiveServerDataset(forceGoogle = false): Promise<{
+export async function getLiveServerDataset(
+  forceGoogle = false,
+  customUrl?: string,
+): Promise<{
   items: QTItem[];
   version: number;
   lastModified: string;
   total: number;
 }> {
-  if (store.items.length === 0 || forceGoogle) {
+  const targetUrl = (customUrl ?? '').trim() || LIVE_SHEET_URL;
+  const urlChanged = Boolean(customUrl && customUrl.trim() && customUrl.trim() !== store.customUrl);
+
+  if (store.items.length === 0 || forceGoogle || urlChanged) {
     if (!store.isPulling) {
       store.isPulling = true;
       try {
-        const res = await fetchSheetItems(LIVE_SHEET_URL);
+        const res = await fetchSheetItems(targetUrl);
         if (res.items && res.items.length > 0) {
           // If we already had modified items, preserve recent local patches
           if (store.changelog.length > 0 && store.items.length > 0) {
@@ -71,6 +89,8 @@ export async function getLiveServerDataset(forceGoogle = false): Promise<{
           } else {
             store.items = res.items;
           }
+          store.customUrl = targetUrl;
+          rebuildServerIndex();
           store.version += 1;
           store.lastGooglePull = new Date().toISOString();
           store.lastModified = new Date().toISOString();
@@ -128,7 +148,7 @@ async function syncRemoteVersion(): Promise<number> {
     if (!webhookUrl) return store.version;
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1200);
+    const timeout = setTimeout(() => controller.abort(), 4500);
 
     const res = await fetch(`${webhookUrl}?action=checkVersion`, {
       method: 'GET',
@@ -158,7 +178,7 @@ async function fetchRemoteDeltas(sinceVersion: number): Promise<DeltaRecord[]> {
     if (!webhookUrl) return [];
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2000);
+    const timeout = setTimeout(() => controller.abort(), 5000);
 
     const res = await fetch(`${webhookUrl}?action=getDeltas&since=${sinceVersion}`, {
       method: 'GET',
@@ -186,7 +206,18 @@ async function fetchRemoteDeltas(sinceVersion: number): Promise<DeltaRecord[]> {
 }
 
 /**
- * Immediately patch an item in server memory.
+ * Helper for O(1) lookup (lazily rebuilds index if store.items was seeded externally).
+ */
+function lookupServerItemIndex(idKey: string): number {
+  if (store.items.length > 0 && store.idToIndex.size !== store.items.length) {
+    rebuildServerIndex();
+  }
+  const idx = store.idToIndex.get(idKey);
+  return idx !== undefined ? idx : -1;
+}
+
+/**
+ * Immediately patch an item in server memory in O(1).
  * Increments the version counter and records the delta so other desktops get it in < 1s.
  */
 export function patchServerDataset(
@@ -198,7 +229,7 @@ export function patchServerDataset(
     return { ok: false, version: store.version };
   }
 
-  const idx = store.items.findIndex((i) => i.ID_Key === idKey);
+  const idx = lookupServerItemIndex(idKey);
   if (idx !== -1 && store.items[idx]) {
     store.items[idx] = { ...store.items[idx], ...patch } as QTItem;
   } else {
@@ -222,6 +253,45 @@ export function patchServerDataset(
   }
 
   return { ok: true, version: store.version };
+}
+
+/**
+ * O(1) batch patch across multiple lots in server memory.
+ */
+export function patchServerDatasetBatch(
+  entries: Array<{ idKey: string; patch: Partial<QTItem> }>,
+  user?: string,
+): { ok: boolean; version: number; patched: number } {
+  if (!entries || entries.length === 0) {
+    return { ok: false, version: store.version, patched: 0 };
+  }
+
+  let patched = 0;
+  const now = new Date().toISOString();
+  store.version += 1;
+  store.lastModified = now;
+
+  for (const entry of entries) {
+    if (!entry.idKey || !entry.patch || Object.keys(entry.patch).length === 0) continue;
+    const idx = lookupServerItemIndex(entry.idKey);
+    if (idx !== -1 && store.items[idx]) {
+      store.items[idx] = { ...store.items[idx], ...entry.patch } as QTItem;
+    }
+    store.changelog.push({
+      id: entry.idKey,
+      patch: entry.patch,
+      version: store.version,
+      timestamp: now,
+      user,
+    });
+    patched++;
+  }
+
+  if (store.changelog.length > 500) {
+    store.changelog.splice(0, store.changelog.length - 500);
+  }
+
+  return { ok: patched > 0, version: store.version, patched };
 }
 
 /**

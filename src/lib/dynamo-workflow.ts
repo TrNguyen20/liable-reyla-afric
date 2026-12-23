@@ -52,15 +52,37 @@ export type AuditEvent = {
 const KEY = 'dynamo-audit';
 const MAX = 3000;
 
+let auditCache: AuditEvent[] | null = null;
+
+export function invalidateAuditCache() {
+  auditCache = null;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === KEY) auditCache = null;
+  });
+}
+
 export function readAudit(): AuditEvent[] {
   if (typeof window === 'undefined') return [];
-  try { return JSON.parse(window.localStorage.getItem(KEY) ?? '[]') as AuditEvent[]; } catch { return []; }
+  if (auditCache !== null) return auditCache;
+  try {
+    auditCache = JSON.parse(window.localStorage.getItem(KEY) ?? '[]') as AuditEvent[];
+    return auditCache;
+  } catch {
+    auditCache = [];
+    return auditCache;
+  }
 }
 export function appendAudit(e: Omit<AuditEvent, 'id' | 'at'>) {
-  const all = readAudit();
-  all.unshift({ ...e, id: crypto.randomUUID(), at: new Date().toISOString() });
-  try { window.localStorage.setItem(KEY, JSON.stringify(all.slice(0, MAX))); } catch { /* storage full */ }
-  window.dispatchEvent(new Event('dynamo-audit'));
+  const all = [
+    { ...e, id: crypto.randomUUID(), at: new Date().toISOString() },
+    ...readAudit(),
+  ].slice(0, MAX);
+  auditCache = all;
+  try { window.localStorage.setItem(KEY, JSON.stringify(all)); } catch { /* storage full */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('dynamo-audit'));
 }
 export const auditFor = (id: string) => readAudit().filter(e => e.ID_Key === id);
 /** Lots whose latest write-back attempt failed. */

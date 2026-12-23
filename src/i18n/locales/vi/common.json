@@ -262,6 +262,7 @@
     "networkError": "Không kết nối được máy chủ.",
     "sheetSyncError": "Chưa ghi được lên Google Sheet: {error}. Dữ liệu chưa thay đổi — bấm Thử lại.",
     "syncSuccess": "Đã lưu và ghi lên Google Sheet: lô {lotId}",
+    "savedLocally": "Đã lưu cục bộ lô {lotId} — đang đồng bộ lên Google Sheet",
     "btnCancel": "Hủy bỏ",
     "btnSaving": "Đang ghi…",
     "btnConfirm": "Xác nhận & lưu",

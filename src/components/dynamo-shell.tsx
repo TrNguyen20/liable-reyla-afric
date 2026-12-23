@@ -22,7 +22,7 @@ import {
   type ReactNode,
 } from "react";
 import { Button } from "@/components/ui/button";
-import { type QTItem, type Workshop } from "@/lib/dynamo-data";
+import { enrichItemIndices, type QTItem, type Workshop } from "@/lib/dynamo-data";
 import logo from "@/assets/dynamo-logo.png";
 import {
   canAccessRoute,
@@ -36,7 +36,7 @@ import {
 } from "@/lib/dynamo-auth";
 import { toast } from "sonner";
 import { playAudioCue } from "@/lib/audio-cues";
-import { clearDataset, loadDataset, saveDataset } from "@/lib/dynamo-source";
+import { clearDataset, loadDataset, patchCachedItems, saveDataset } from "@/lib/dynamo-source";
 import { checkDatasetVersion, fetchDatasetDeltas, logoutSession } from "@/lib/auth.functions";
 import { fetchScopedSheet, type ScopedSheetResult } from "@/lib/sheet.functions";
 import { LIVE_LABEL, LIVE_SHEET_URL } from "@/lib/live-sheet";
@@ -180,51 +180,53 @@ export function DynamoShell({ children, bare = false }: { children: ReactNode; b
   const effectiveRole = impersonatedRole ?? role;
   const isLive = rawDataset.length > 0;
 
-  const applyDataset = useCallback((rows: QTItem[], label: string) => {
+  const applyDataset = useCallback((rows: QTItem[], label: string, version?: number) => {
     const stamp = new Date().toISOString();
     setDataset(rows);
     setSourceLabel(label);
     setSyncedAt(stamp);
-    void saveDataset({ items: rows, label, syncedAt: stamp });
+    void saveDataset({ items: rows, label, syncedAt: stamp, version });
   }, []);
 
   const updateItem = useCallback(
-    (id: string, patch: Partial<QTItem>) =>
-      setDataset((prev) => {
-        const next = prev.map((i) => (i.ID_Key === id ? { ...i, ...patch } : i));
-        void saveDataset({ items: next, label: sourceLabel, syncedAt });
-        try {
-          if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-            const bc = new BroadcastChannel("dynamo-realtime-bus");
-            bc.postMessage({ type: "PATCH_ITEM", id, patch });
-            bc.close();
-          }
-        } catch {
-          /* ignore */
+    (id: string, patch: Partial<QTItem>) => {
+      void patchCachedItems(new Map([[id, patch]]));
+      setDataset((prev) =>
+        prev.map((i) => (i.ID_Key === id ? enrichItemIndices({ ...i, ...patch }) : i)),
+      );
+      try {
+        if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+          const bc = new BroadcastChannel("dynamo-realtime-bus");
+          bc.postMessage({ type: "PATCH_ITEM", id, patch });
+          bc.close();
         }
-        return next;
-      }),
-    [sourceLabel, syncedAt],
+      } catch {
+        /* ignore */
+      }
+    },
+    [],
   );
 
   const bulkUpdateItems = useCallback(
-    (ids: string[], patch: Partial<QTItem>) =>
-      setDataset((prev) => {
-        const idSet = new Set(ids);
-        const next = prev.map((i) => (idSet.has(i.ID_Key) ? { ...i, ...patch } : i));
-        void saveDataset({ items: next, label: sourceLabel, syncedAt });
-        try {
-          if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-            const bc = new BroadcastChannel("dynamo-realtime-bus");
-            bc.postMessage({ type: "BULK_PATCH", ids, patch });
-            bc.close();
-          }
-        } catch {
-          /* ignore */
+    (ids: string[], patch: Partial<QTItem>) => {
+      const idSet = new Set(ids);
+      const patchMap = new Map<string, Partial<QTItem>>();
+      for (const id of ids) patchMap.set(id, patch);
+      void patchCachedItems(patchMap);
+      setDataset((prev) =>
+        prev.map((i) => (idSet.has(i.ID_Key) ? enrichItemIndices({ ...i, ...patch }) : i)),
+      );
+      try {
+        if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+          const bc = new BroadcastChannel("dynamo-realtime-bus");
+          bc.postMessage({ type: "BULK_PATCH", ids, patch });
+          bc.close();
         }
-        return next;
-      }),
-    [sourceLabel, syncedAt],
+      } catch {
+        /* ignore */
+      }
+    },
+    [],
   );
 
   const [clientVersion, setClientVersion] = useState<number>(0);
@@ -240,7 +242,7 @@ export function DynamoShell({ children, bare = false }: { children: ReactNode; b
         const rawRes = await fetchScopedSheet({ data: { url: LIVE_SHEET_URL } });
         const r: ScopedSheetResult = rawRes instanceof Response ? await rawRes.json() : (rawRes as unknown as ScopedSheetResult);
         const elapsed = Math.round(performance.now() - t0);
-        applyDataset(r.items, LIVE_LABEL);
+        applyDataset(r.items, LIVE_LABEL, r.version);
         if (r.version) {
           setClientVersion(r.version);
         }
@@ -362,14 +364,46 @@ export function DynamoShell({ children, bare = false }: { children: ReactNode; b
         if (!booted.current) {
           booted.current = true;
           setLoading(true);
-          void loadDataset().then((cached) => {
+          void loadDataset().then(async (cached) => {
             if (cached?.items?.length) {
               setDataset(cached.items);
               setSourceLabel(cached.label);
               setSyncedAt(cached.syncedAt);
+              const cachedVer = cached.version ?? 0;
+              if (cachedVer > 0) setClientVersion(cachedVer);
               setLoading(false);
-              // Đồng bộ ngầm với bộ nhớ Server để nhận phiên bản mới nhất
-              void pullLive(false);
+              // Delta-first boot: chỉ kéo toàn bảng nếu version chưa khớp hoặc server yêu cầu reset
+              try {
+                const vInfo = await checkDatasetVersion();
+                if (!vInfo || cachedVer === 0) {
+                  void pullLive(false);
+                } else if (vInfo.version > cachedVer) {
+                  const deltaRes = await fetchDatasetDeltas({ data: { sinceVersion: cachedVer } });
+                  if (deltaRes.resetRequired) {
+                    void pullLive(false);
+                  } else if (deltaRes.deltas?.length) {
+                    const patchMap = new Map<string, Partial<QTItem>>();
+                    for (const d of deltaRes.deltas) {
+                      const prev = patchMap.get(d.id) || {};
+                      patchMap.set(d.id, { ...prev, ...d.patch });
+                    }
+                    const stamp = new Date().toISOString();
+                    setDataset((prev) =>
+                      prev.map((item) => {
+                        const patch = patchMap.get(item.ID_Key);
+                        return patch ? enrichItemIndices({ ...item, ...patch }) : item;
+                      }),
+                    );
+                    void patchCachedItems(patchMap, { syncedAt: stamp, version: deltaRes.version });
+                    setSyncedAt(stamp);
+                    setClientVersion(deltaRes.version);
+                  } else {
+                    setClientVersion(deltaRes.version);
+                  }
+                }
+              } catch {
+                // Giữ cache hiện tại nếu mạng chập chờn
+              }
             } else {
               void pullLive(false);
             }
@@ -433,19 +467,15 @@ export function DynamoShell({ children, bare = false }: { children: ReactNode; b
             const prev = patchMap.get(d.id) || {};
             patchMap.set(d.id, { ...prev, ...d.patch });
           }
-          setDataset((prev) => {
-            const next = prev.map((item) => {
+          const stamp = new Date().toISOString();
+          setDataset((prev) =>
+            prev.map((item) => {
               const patch = patchMap.get(item.ID_Key);
-              return patch ? { ...item, ...patch } : item;
-            });
-            void saveDataset({
-              items: next,
-              label: LIVE_LABEL,
-              syncedAt: new Date().toISOString(),
-            });
-            return next;
-          });
-          setSyncedAt(new Date().toISOString());
+              return patch ? enrichItemIndices({ ...item, ...patch }) : item;
+            }),
+          );
+          void patchCachedItems(patchMap, { syncedAt: stamp, version: deltaRes.version });
+          setSyncedAt(stamp);
           setClientVersion(deltaRes.version);
         } else {
           setClientVersion(deltaRes.version);

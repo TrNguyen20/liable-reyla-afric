@@ -70,6 +70,41 @@ const PRESET_LABEL_KEYS: Record<string, string> = {
   'skd61-soft': 'tracking.heatCycleModal.presets.skd61Soft',
 };
 
+export function isPresetRecommended(
+  preset: HeatCyclePreset,
+  material?: string,
+  requiredHardness?: string
+): boolean {
+  if (!material || !material.trim()) return false;
+  const matNorm = material.trim().toUpperCase();
+  const presetMats = preset.material
+    .split('/')
+    .map((m) => m.trim().toUpperCase())
+    .filter(Boolean);
+  const matMatch = presetMats.some(
+    (pm) => matNorm === pm || matNorm.includes(pm) || pm.includes(matNorm)
+  );
+  if (!matMatch) return false;
+
+  if (!requiredHardness || !requiredHardness.trim()) return true;
+  const hardNorm = requiredHardness.replace(/HRC/gi, '').trim();
+  const presetHardNorm = preset.hardness.replace(/HRC/gi, '').trim();
+  if (presetHardNorm.includes(hardNorm) || hardNorm.includes(presetHardNorm)) {
+    return true;
+  }
+  const rangeMatch = presetHardNorm.match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/);
+  const lotNums = hardNorm.match(/\d+(?:\.\d+)?/g);
+  if (rangeMatch && lotNums && lotNums.length > 0) {
+    const min = parseFloat(rangeMatch[1]);
+    const max = parseFloat(rangeMatch[2]);
+    return lotNums.some((n) => {
+      const val = parseFloat(n);
+      return val >= min && val <= max;
+    });
+  }
+  return false;
+}
+
 export interface HeatCycleModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -78,7 +113,7 @@ export interface HeatCycleModalProps {
   material?: string | undefined;
   requiredHardness?: string | undefined;
   value?: string | undefined;
-  onSave: (shorthandValue: string) => void;
+  onSave: (shorthandValue: string, options?: { applyToSimilar?: boolean }) => void;
   canEdit?: boolean;
 }
 
@@ -97,12 +132,14 @@ export const HeatCycleModal: React.FC<HeatCycleModalProps> = ({
   const [steps, setSteps] = useState<HeatStepParam[]>(() => {
     return parseHeatCycleShorthand(value);
   });
+  const [applyToSimilar, setApplyToSimilar] = useState(false);
 
   // Kiểm tra xem dữ liệu đã được khởi tạo hay chưa
   const hasInitialized = steps.some((s) => s.temp !== undefined && s.time !== undefined);
 
   useEffect(() => {
     if (isOpen) {
+      setApplyToSimilar(false);
       if (value && value.trim()) {
         setSteps(parseHeatCycleShorthand(value));
       } else {
@@ -150,7 +187,7 @@ export const HeatCycleModal: React.FC<HeatCycleModalProps> = ({
 
   const handleSave = () => {
     const formatted = formatHeatCycleShorthand(steps);
-    onSave(formatted);
+    onSave(formatted, { applyToSimilar });
     playAudioCue('success');
     toast.success(t('tracking.heatCycleModal.toastSaved') || 'Đã lưu biểu đồ chu trình nhiệt luyện');
     onClose();
@@ -177,7 +214,7 @@ export const HeatCycleModal: React.FC<HeatCycleModalProps> = ({
             <div className="flex items-center gap-2">
               <Flame size={18} className="text-amber-600" />
               <h3 className="font-bold text-base text-slate-900 tracking-tight">
-                {t('tracking.heatCycleModal.title') || 'GIÃN ĐỒ NHIỆT (CHU TRÌNH NHIỆT LUYỆN)'}
+                {t('tracking.heatCycleModal.title') || 'GIẢN ĐỒ NHIỆT (CHU TRÌNH NHIỆT LUYỆN)'}
               </h3>
               {!canEdit && (
                 <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold font-mono border border-slate-200">
@@ -280,11 +317,11 @@ export const HeatCycleModal: React.FC<HeatCycleModalProps> = ({
                         </label>
                         <input
                           type="number"
-                          placeholder={stg.stage === 'Q' ? '1020' : '540'}
+                          placeholder={stg.stage === 'Q' ? 'VD: 1020' : 'VD: 540'}
                           value={stg.temp ?? ''}
                           disabled={!canEdit}
                           onChange={(e) => handleStepChange(stg.stage, 'temp', e.target.value)}
-                          className={`w-full h-7 px-2 text-xs font-mono font-bold border rounded focus:outline-none ${!canEdit ? 'bg-slate-100 text-slate-600 border-slate-200 cursor-not-allowed' : 'border-slate-300 focus:border-slate-900 bg-white'}`}
+                          className={`w-full h-7 px-2 text-xs font-mono font-bold border rounded focus:outline-none placeholder:text-slate-300 placeholder:font-normal ${!canEdit ? 'bg-slate-100 text-slate-600 border-slate-200 cursor-not-allowed' : 'border-slate-300 focus:border-slate-900 bg-white'}`}
                         />
                       </div>
                       <div>
@@ -294,11 +331,11 @@ export const HeatCycleModal: React.FC<HeatCycleModalProps> = ({
                         <input
                           type="number"
                           step="0.1"
-                          placeholder={stg.stage === 'Q' ? '2' : '5'}
+                          placeholder={stg.stage === 'Q' ? 'VD: 2' : 'VD: 5'}
                           value={stg.time ?? ''}
                           disabled={!canEdit}
                           onChange={(e) => handleStepChange(stg.stage, 'time', e.target.value)}
-                          className={`w-full h-7 px-2 text-xs font-mono font-bold border rounded focus:outline-none ${!canEdit ? 'bg-slate-100 text-slate-600 border-slate-200 cursor-not-allowed' : 'border-slate-300 focus:border-slate-900 bg-white'}`}
+                          className={`w-full h-7 px-2 text-xs font-mono font-bold border rounded focus:outline-none placeholder:text-slate-300 placeholder:font-normal ${!canEdit ? 'bg-slate-100 text-slate-600 border-slate-200 cursor-not-allowed' : 'border-slate-300 focus:border-slate-900 bg-white'}`}
                         />
                       </div>
                     </div>
@@ -316,53 +353,80 @@ export const HeatCycleModal: React.FC<HeatCycleModalProps> = ({
                 <span>{t('tracking.heatCycleModal.quickPresetsTitle') || 'NẠP NHANH CÔNG THỨC MẪU (QUICK PRESETS)'}</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-1.5">
-                {HEAT_CYCLE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleApplyPreset(preset)}
-                    className="px-2 py-1.5 rounded border border-slate-200 hover:border-slate-800 bg-white hover:bg-slate-50 text-left transition flex flex-col justify-between group cursor-pointer"
-                    title={`${preset.name}: ${preset.shorthand}`}
-                  >
-                    <p className="text-[10.5px] font-bold text-slate-900 truncate group-hover:text-primary">
-                      {PRESET_LABEL_KEYS[preset.id] ? (t(PRESET_LABEL_KEYS[preset.id]) || preset.name) : preset.name}
-                    </p>
-                    <p className="text-[9.5px] text-slate-500 font-mono truncate mt-0.5">
-                      {preset.hardness}
-                    </p>
-                  </button>
-                ))}
+                {HEAT_CYCLE_PRESETS.map((preset) => {
+                  const recommended = isPresetRecommended(preset, material, requiredHardness);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleApplyPreset(preset)}
+                      className={`px-2 py-1.5 rounded border text-left transition flex flex-col justify-between group cursor-pointer ${
+                        recommended
+                          ? 'border-amber-400 bg-amber-50/70 ring-1 ring-amber-300 hover:border-amber-500'
+                          : 'border-slate-200 hover:border-slate-800 bg-white hover:bg-slate-50'
+                      }`}
+                      title={`${preset.name}: ${preset.shorthand}`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="text-[10.5px] font-bold text-slate-900 truncate group-hover:text-primary">
+                          {PRESET_LABEL_KEYS[preset.id] ? (t(PRESET_LABEL_KEYS[preset.id]) || preset.name) : preset.name}
+                        </p>
+                        {recommended && (
+                          <span className="shrink-0 px-1 py-0.2 rounded bg-amber-500 text-white text-[8.5px] font-bold uppercase tracking-tight">
+                            {t('tracking.heatCycleModal.recommended') || 'Đề xuất'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[9.5px] text-slate-500 font-mono truncate mt-0.5">
+                        {preset.hardness}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
         </div>
 
         {/* Footer */}
-        <div className="border-t border-slate-200 pt-3 flex items-center justify-between gap-2 shrink-0">
-          <p className="text-[11px] text-slate-500 font-mono truncate max-w-[540px]">
+        <div className="border-t border-slate-200 pt-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <p className="text-[11px] text-slate-500 font-mono truncate max-w-[420px]">
             {t('tracking.heatCycleModal.technicalShorthand') || 'Chuỗi kỹ thuật:'} <strong className="text-slate-800">{formatHeatCycleShorthand(steps) || (t('tracking.heatCycleModal.uninitialized') || 'Chưa khởi tạo')}</strong>
           </p>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onClose();
-              }}
-              className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 transition cursor-pointer"
-            >
-              {t('common.close') || 'Đóng'}
-            </button>
+          <div className="flex flex-wrap items-center gap-3">
             {canEdit && (
+              <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={applyToSimilar}
+                  onChange={(e) => setApplyToSimilar(e.target.checked)}
+                  className="rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
+                />
+                <span>{t('tracking.heatCycleModal.applyToSimilar') || 'Áp dụng cho các lô cùng mác thép & độ cứng trong đơn hàng'}</span>
+              </label>
+            )}
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleSave}
-                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 transition cursor-pointer"
               >
-                <Check size={14} />
-                <span>{t('common.save') || 'Lưu thay đổi'}</span>
+                {t('common.close') || 'Đóng'}
               </button>
-            )}
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check size={14} />
+                  <span>{t('common.save') || 'Lưu thay đổi'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

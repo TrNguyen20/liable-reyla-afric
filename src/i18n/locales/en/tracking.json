@@ -430,6 +430,8 @@
     "unauthorizedUpload": "Unauthorized to upload files",
     "clickToViewOrEdit": "{title} ({count} files) - Click to view or edit",
     "optimizingImage": "Optimizing image {name}...",
+    "uploadingToDrive": "Uploading {name} to Google Drive...",
+    "driveUploadSuccess": "Uploaded to Google Drive: {name}",
     "imageAdded": "Added image: {name}",
     "imageError": "Cannot process this image",
     "fileOverSize": "File {name} exceeds 50KB ({size}KB). To protect Google Sheets, please upload to Google Drive/OneDrive and paste link below.",
@@ -486,6 +488,8 @@
   },
   "heatCycleModal": {
     "title": "HEAT CYCLE DIAGRAM (HEAT TREATMENT PROCESS)",
+    "recommended": "Recommended",
+    "applyToSimilar": "Apply to lots with same steel grade & hardness in this order",
     "readOnlyBadge": "READ ONLY",
     "lotPrefix": "Lot:",
     "hardnessPrefix": "Required Hardness:",
@@ -516,5 +520,11 @@
       "dhaWorld": "DHA-WORLD",
       "skd61Soft": "SKD61 Soft"
     }
+  },
+  "outbox": {
+    "pending": "Syncing: {count}",
+    "failed": "Sync failed: {count} (Retry)",
+    "syncing": "Background syncing to Google Sheets",
+    "retryAll": "Retry all"
   }
 }

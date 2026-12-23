@@ -30,6 +30,7 @@ import {
 import { toast } from 'sonner';
 import { playAudioCue } from '@/lib/audio-cues';
 import { HeatCycleModal, HeatTreatmentCycle } from '@/components/technical-charts';
+import { uploadAttachmentToDrive } from '@/lib/auth.functions';
 
 export type AttachmentType = 'pdf' | 'image' | 'excel' | 'doc' | 'link';
 export type CloudSource = 'gdrive' | 'onedrive' | 'sharepoint' | 'generic';
@@ -370,8 +371,8 @@ export function smartMatchFileToLot(
   return false;
 }
 
-/** Compresses image via HTML5 Canvas under maxSizeBytes (< 45KB) */
-export async function compressImageFile(file: File, maxSizeBytes = 46080): Promise<string> {
+/** Compresses image via HTML5 Canvas under maxSizeBytes (default < 45KB, or higher for Drive uploads) */
+export async function compressImageFile(file: File, maxSizeBytes = 46080, maxDim = 1000): Promise<string> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !window.FileReader) {
       resolve('');
@@ -384,7 +385,6 @@ export async function compressImageFile(file: File, maxSizeBytes = 46080): Promi
       img.onerror = reject;
       img.onload = () => {
         let quality = 0.85;
-        let maxDim = 1000;
         let width = img.width;
         let height = img.height;
         if (width > maxDim || height > maxDim) {
@@ -748,12 +748,54 @@ export const AttachmentDialog: React.FC<AttachmentDialogProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const urlInputId = useId();
 
-  // Process a local file: Canvas compress for image, 50KB check for PDF/Excel
+  // Process a local file: prefer Google Drive upload via Code.gs (≤ 3MB), fallback to compressed Base64 (≤ 45KB)
   const handleProcessFile = async (file: File) => {
+    const MAX_DRIVE_BYTES = 3 * 1024 * 1024;
+    if (file.size > MAX_DRIVE_BYTES) {
+      playAudioCue('beep');
+      toast.error(
+        `Tệp ${file.name} vượt quá 3MB (${(file.size / (1024 * 1024)).toFixed(1)}MB). Vui lòng tải lên Google Drive/OneDrive và dán liên kết.`,
+      );
+      return;
+    }
+
+    const webhook = typeof window !== 'undefined' ? window.localStorage.getItem('dynamo-webhook') ?? '' : '';
+
     if (file.type.startsWith('image/')) {
-      toast.info(t('tracking.attachments.optimizingImage', { name: file.name }) || `Đang tối ưu ảnh ${file.name}...`);
+      toast.info(t('tracking.attachments.uploadingToDrive', { name: file.name }) || `Đang tải ${file.name} lên Google Drive...`);
       try {
-        const compressed = await compressImageFile(file);
+        // Compress gently (1600px max) for Drive upload
+        const driveDataUri = await compressImageFile(file, 2_000_000, 1600);
+        const driveRes = await uploadAttachmentToDrive({
+          data: {
+            fileName: file.name,
+            mimeType: 'image/jpeg',
+            base64Data: driveDataUri,
+            idKey: lotCode,
+            ...(webhook ? { webhook } : {}),
+          },
+        }).catch(() => null);
+
+        if (driveRes && driveRes.ok && driveRes.url) {
+          const newItem: AttachmentItem = {
+            id: `drive-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name,
+            url: driveRes.url,
+            type: 'image',
+            source: 'gdrive',
+            size: `${Math.ceil(file.size / 1024)} KB (Drive)`,
+            uploadedAt: new Date().toISOString(),
+          };
+          const updated = [...fileList, newItem];
+          setFileList(updated);
+          onSave(updated);
+          playAudioCue('success');
+          toast.success(t('tracking.attachments.driveUploadSuccess', { name: file.name }) || `Đã tải lên Google Drive: ${file.name}`);
+          return;
+        }
+
+        // Fallback to compact Base64 if Drive webhook is unavailable
+        const compressed = await compressImageFile(file, 46080, 1000);
         const newItem: AttachmentItem = {
           id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: file.name,
@@ -774,32 +816,62 @@ export const AttachmentDialog: React.FC<AttachmentDialogProps> = ({
       return;
     }
 
-    if (file.size > 51200) {
-      playAudioCue('beep');
-      toast.error(
-        `Tệp ${file.name} vượt quá 50KB (${Math.ceil(file.size / 1024)}KB). Để bảo vệ dữ liệu Google Sheets, vui lòng tải tệp lên Google Drive/OneDrive và dán liên kết vào ô bên dưới.`
-      );
-      return;
-    }
-
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const rawDataUri = reader.result;
+
+      toast.info(t('tracking.attachments.uploadingToDrive', { name: file.name }) || `Đang tải ${file.name} lên Google Drive...`);
+      const driveRes = await uploadAttachmentToDrive({
+        data: {
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          base64Data: rawDataUri,
+          idKey: lotCode,
+          ...(webhook ? { webhook } : {}),
+        },
+      }).catch(() => null);
+
+      if (driveRes && driveRes.ok && driveRes.url) {
         const newItem: AttachmentItem = {
-          id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `drive-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: file.name,
-          url: reader.result,
-          type: inferFileType(reader.result, file.name),
-          source: 'generic',
-          size: `${Math.ceil(file.size / 1024)} KB`,
+          url: driveRes.url,
+          type: inferFileType(driveRes.url, file.name),
+          source: 'gdrive',
+          size: `${Math.ceil(file.size / 1024)} KB (Drive)`,
           uploadedAt: new Date().toISOString(),
         };
         const updated = [...fileList, newItem];
         setFileList(updated);
         onSave(updated);
         playAudioCue('success');
-        toast.success(t('tracking.attachments.fileAdded', { name: file.name }) || `Đã thêm tệp: ${file.name}`);
+        toast.success(t('tracking.attachments.driveUploadSuccess', { name: file.name }) || `Đã tải lên Google Drive: ${file.name}`);
+        return;
       }
+
+      if (file.size > 51200) {
+        playAudioCue('beep');
+        toast.error(
+          `Tệp ${file.name} vượt quá 50KB (${Math.ceil(file.size / 1024)}KB). Để bảo vệ dữ liệu Google Sheets, vui lòng tải tệp lên Google Drive/OneDrive và dán liên kết vào ô bên dưới.`,
+        );
+        return;
+      }
+
+      const newItem: AttachmentItem = {
+        id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: file.name,
+        url: rawDataUri,
+        type: inferFileType(rawDataUri, file.name),
+        source: 'generic',
+        size: `${Math.ceil(file.size / 1024)} KB`,
+        uploadedAt: new Date().toISOString(),
+      };
+      const updated = [...fileList, newItem];
+      setFileList(updated);
+      onSave(updated);
+      playAudioCue('success');
+      toast.success(t('tracking.attachments.fileAdded', { name: file.name }) || `Đã thêm tệp: ${file.name}`);
     };
     reader.readAsDataURL(file);
   };

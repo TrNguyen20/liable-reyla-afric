@@ -14,7 +14,7 @@ import { useDynamo } from "@/components/dynamo-shell";
 import { getVendorScope, formatVendorName } from "@/lib/dynamo-auth";
 import { type QTItem, type Status } from "@/lib/dynamo-data";
 import { appendAudit, nextMoves, validateUpdate, type Draft } from "@/lib/dynamo-workflow";
-import { updateLotProgress } from "@/lib/auth.functions";
+import { enqueueLotSync } from "@/lib/sync-outbox";
 import { useTranslation } from "@/i18n";
 import { formatDate } from "@/i18n/formatters";
 
@@ -74,19 +74,17 @@ export function LotUpdateButton({
       setErrs([t("common.lotUpdate.noChanges") || "Chưa có thay đổi nào để lưu."]);
       return;
     }
-    const res = await updateLotProgress({
-      data: {
-        webhook: window.localStorage.getItem("dynamo-webhook") ?? "",
-        ID_Key: item.ID_Key,
-        cty_QT: String(item.cty_QT),
-        updates: { TrangThai: d.status, do_cung: d.do_cung.trim(), ngay_nhan_QT: d.ngay_nhan },
-      },
-    }).catch(() => ({
-      ok: false as const,
-      error: t("common.lotUpdate.networkError") || "Không kết nối được máy chủ.",
-    }));
-    setBusy(false);
-    const base = {
+    updateItem(item.ID_Key, {
+      TrangThai: d.status,
+      do_cung: d.do_cung.trim() || "—",
+      ngay_nhan: d.ngay_nhan || undefined,
+    });
+    enqueueLotSync(item.ID_Key, String(item.cty_QT), {
+      TrangThai: d.status,
+      do_cung: d.do_cung.trim(),
+      ngay_nhan_QT: d.ngay_nhan,
+    });
+    appendAudit({
       ID_Key: item.ID_Key,
       user: role,
       role,
@@ -94,26 +92,12 @@ export function LotUpdateButton({
       to: d.status,
       changes,
       reason: d.reason.trim(),
-    };
-    if (!res.ok) {
-      // Keep the draft so the user can retry without retyping; the same ID_Key update is idempotent on the sheet.
-      appendAudit({ ...base, result: "sync_failed", error: res.error });
-      setErrs([
-        t("common.lotUpdate.sheetSyncError", { error: res.error }) ||
-          `Chưa ghi được lên Google Sheet: ${res.error}. Dữ liệu chưa thay đổi — bấm Thử lại.`,
-      ]);
-      setConfirm(false);
-      return;
-    }
-    updateItem(item.ID_Key, {
-      TrangThai: d.status,
-      do_cung: d.do_cung.trim() || "—",
-      ngay_nhan: d.ngay_nhan || undefined,
+      result: "ok",
     });
-    appendAudit({ ...base, result: "ok" });
+    setBusy(false);
     toast.success(
-      t("common.lotUpdate.syncSuccess", { lotId: item.ID_Key }) ||
-        `Đã lưu và ghi lên Google Sheet: lô ${item.ID_Key}`,
+      t("common.lotUpdate.savedLocally", { lotId: item.ID_Key }) ||
+        `Đã lưu cục bộ lô ${item.ID_Key} — đang đồng bộ lên Google Sheet`,
     );
     setOpen(false);
   };

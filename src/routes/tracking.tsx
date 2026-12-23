@@ -1,6 +1,6 @@
 // Invariant statuses: WAIT, TRANSIT, STOCKED, PASS, FAIL, PENDING
 import { createFileRoute } from '@tanstack/react-router';
-import { useEffect, useMemo, useState, useRef, useCallback, memo } from 'react';
+import { useEffect, useMemo, useState, useRef, useCallback, useDeferredValue, memo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { JobTicketButton, BatchJobTicketModal } from '@/components/job-ticket';
 import { LotUpdateButton } from '@/components/lot-update-dialog';
@@ -52,7 +52,7 @@ import { useTranslation } from '@/i18n';
 import { playAudioCue } from '@/lib/audio-cues';
 import { date, dateTime, parseFlexibleDate, money, number, type QTItem, type Status, type Workshop, type Vendor } from '@/lib/dynamo-data';
 import { formatVendorName, canViewPricing } from '@/lib/dynamo-auth';
-import { updateLotProgress } from '@/lib/auth.functions';
+import { enqueueBatchSync, enqueueLotSync, useOutboxStatus } from '@/lib/sync-outbox';
 import { isMaterialEquivalent } from '@/lib/materials-data';
 import {
   hasValidDue,
@@ -985,6 +985,8 @@ function Tracking() {
 
   // Global Search state across operational columns (Chiến lược 3)
   const [globalSearch, setGlobalSearch] = useState('');
+  const deferredGlobalSearch = useDeferredValue(globalSearch);
+  const outbox = useOutboxStatus();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Pagination states
@@ -1226,20 +1228,22 @@ function Tracking() {
   const rows = useMemo(() => {
     return all
       .filter((row) => {
-        // 0. Global Search across multiple technical fields (Chiến lược 3)
-        if (globalSearch.trim()) {
-          const q = globalSearch.trim().toLowerCase();
-          const matches =
-            row.ID_Key.toLowerCase().includes(q) ||
-            row.So_DatHang.toLowerCase().includes(q) ||
-            row.ma_hang.toLowerCase().includes(q) ||
-            (row.vat_lieu && row.vat_lieu.toLowerCase().includes(q)) ||
-            (row.do_cung && row.do_cung.toLowerCase().includes(q)) ||
-            String(row.cty_QT).toLowerCase().includes(q) ||
-            row.phong_sx.toLowerCase().includes(q) ||
-            row.TrangThai.toLowerCase().includes(q) ||
-            qcOf(row).toLowerCase().includes(q) ||
-            (row.ghi_chu && row.ghi_chu.toLowerCase().includes(q));
+        // 0. Global Search across multiple technical fields (Chiến lược 3 - precomputed _searchIndex)
+        if (deferredGlobalSearch.trim()) {
+          const q = deferredGlobalSearch.trim().toLowerCase();
+          const idx = row._searchIndex;
+          const matches = idx
+            ? idx.includes(q)
+            : row.ID_Key.toLowerCase().includes(q) ||
+              row.So_DatHang.toLowerCase().includes(q) ||
+              row.ma_hang.toLowerCase().includes(q) ||
+              (row.vat_lieu && row.vat_lieu.toLowerCase().includes(q)) ||
+              (row.do_cung && row.do_cung.toLowerCase().includes(q)) ||
+              String(row.cty_QT).toLowerCase().includes(q) ||
+              row.phong_sx.toLowerCase().includes(q) ||
+              row.TrangThai.toLowerCase().includes(q) ||
+              qcOf(row).toLowerCase().includes(q) ||
+              (row.ghi_chu && row.ghi_chu.toLowerCase().includes(q));
           if (!matches) return false;
         }
 
@@ -1369,8 +1373,8 @@ function Tracking() {
             cmp = a.ma_hang.localeCompare(b.ma_hang);
             break;
           case 'ngay_tao': {
-            const timeA = a.ngay_tao ? parseFlexibleDate(a.ngay_tao)?.getTime() ?? 0 : 0;
-            const timeB = b.ngay_tao ? parseFlexibleDate(b.ngay_tao)?.getTime() ?? 0 : 0;
+            const timeA = a._createdAtMs ?? (a.ngay_tao ? parseFlexibleDate(a.ngay_tao)?.getTime() ?? 0 : 0);
+            const timeB = b._createdAtMs ?? (b.ngay_tao ? parseFlexibleDate(b.ngay_tao)?.getTime() ?? 0 : 0);
             cmp = timeA - timeB;
             break;
           }
@@ -1476,28 +1480,24 @@ function Tracking() {
             cmp = (a.ghi_chu ?? '').localeCompare(b.ghi_chu ?? '');
             break;
           case 'han_tra': {
-            const dueA = a.ncc_ngay_tra_qt || a.han_tra || '';
-            const dueB = b.ncc_ngay_tra_qt || b.han_tra || '';
-            const timeA = dueA ? parseFlexibleDate(dueA)?.getTime() ?? 0 : 0;
-            const timeB = dueB ? parseFlexibleDate(dueB)?.getTime() ?? 0 : 0;
+            const timeA = a._dueAtMs ?? ((a.ncc_ngay_tra_qt || a.han_tra) ? parseFlexibleDate(a.ncc_ngay_tra_qt || a.han_tra || '')?.getTime() ?? 0 : 0);
+            const timeB = b._dueAtMs ?? ((b.ncc_ngay_tra_qt || b.han_tra) ? parseFlexibleDate(b.ncc_ngay_tra_qt || b.han_tra || '')?.getTime() ?? 0 : 0);
             cmp = timeA - timeB;
             break;
           }
           case 'ngay_gui_QT':
           default: {
-            const timeA = a.ngay_gui_QT ? parseFlexibleDate(a.ngay_gui_QT)?.getTime() ?? 0 : 0;
-            const timeB = b.ngay_gui_QT ? parseFlexibleDate(b.ngay_gui_QT)?.getTime() ?? 0 : 0;
-            const dueA = a.ncc_ngay_tra_qt || a.han_tra || '';
-            const dueB = b.ncc_ngay_tra_qt || b.han_tra || '';
-            const timeDueA = dueA ? parseFlexibleDate(dueA)?.getTime() ?? 0 : 0;
-            const timeDueB = dueB ? parseFlexibleDate(dueB)?.getTime() ?? 0 : 0;
+            const timeA = a._sentAtMs ?? (a.ngay_gui_QT ? parseFlexibleDate(a.ngay_gui_QT)?.getTime() ?? 0 : 0);
+            const timeB = b._sentAtMs ?? (b.ngay_gui_QT ? parseFlexibleDate(b.ngay_gui_QT)?.getTime() ?? 0 : 0);
+            const timeDueA = a._dueAtMs ?? ((a.ncc_ngay_tra_qt || a.han_tra) ? parseFlexibleDate(a.ncc_ngay_tra_qt || a.han_tra || '')?.getTime() ?? 0 : 0);
+            const timeDueB = b._dueAtMs ?? ((b.ncc_ngay_tra_qt || b.han_tra) ? parseFlexibleDate(b.ncc_ngay_tra_qt || b.han_tra || '')?.getTime() ?? 0 : 0);
             cmp = (timeA - timeB) || (timeDueA - timeDueB);
             break;
           }
         }
         return sortDir === 'asc' ? cmp : -cmp;
       });
-  }, [all, filters, sortCol, sortDir, failedIds, globalSearch]);
+  }, [all, filters, sortCol, sortDir, failedIds, deferredGlobalSearch]);
 
   // Đề xuất 3: Danh sách các bộ lọc đang kích hoạt để tạo thanh pill tóm tắt 1-chạm
   const activeFilters = useMemo(() => {
@@ -2120,28 +2120,9 @@ function Tracking() {
     }
   };
 
-  // Gửi payload ghi ngược hai chiều tới Google Apps Script Webhook (Server tự động xử lý Webhook URL tập trung)
+  // Đưa patch vào Outbox hàng đợi (gom batch 250ms, retry exponential backoff, Optimistic UI <16ms)
   const syncWriteBack = (idKey: string, vendor: string | undefined, patch: Record<string, any>) => {
-    const clientWebhook = (typeof window !== 'undefined' ? window.localStorage.getItem('dynamo-webhook') : '') ?? '';
-    void updateLotProgress({
-      data: {
-        ID_Key: idKey,
-        cty_QT: String(vendor ?? ''),
-        webhook: clientWebhook,
-        updates: patch,
-      },
-    }).then((res) => {
-      if (!res?.ok) {
-        toast.error(`Chưa đồng bộ lên Google Sheets: ${res?.error || 'Lỗi kết nối Webhook'}`, {
-          duration: 6000,
-        });
-      } else if (res && 'warning' in res && (res as any).warning) {
-        toast.warning((res as any).warning, { duration: 6000 });
-      }
-    }).catch((err) => {
-      console.warn('Lỗi gửi Webhook đồng bộ:', err);
-      toast.error('Lỗi mạng khi kết nối Webhook ghi ngược Google Sheets.');
-    });
+    enqueueLotSync(idKey, vendor ? String(vendor) : undefined, patch);
   };
 
   const saveInlineEdit = (
@@ -2447,8 +2428,27 @@ function Tracking() {
             </div>
           </div>
 
-          {/* Cụm Phải: Thao tác bảng (Khôi phục cỡ cột, Xóa lọc) + Global Actions (Làm mới, Toàn màn hình, Xuất CSV) */}
+          {/* Cụm Phải: Trạng thái Outbox + Thao tác bảng (Khôi phục cỡ cột, Xóa lọc) + Global Actions */}
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {(outbox.pendingCount > 0 || outbox.failedCount > 0 || outbox.isFlushing) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (outbox.failedCount > 0) void outbox.retryAllFailed();
+                }}
+                title={outbox.lastError || (t('tracking.outbox.syncing') || 'Đang đồng bộ nền lên Google Sheets')}
+                className={`inline-flex items-center gap-1 rounded-xs border px-2 py-1 text-[10px] font-mono tabular-nums font-semibold transition-colors ${
+                  outbox.failedCount > 0
+                    ? 'border-destructive/50 bg-destructive/10 text-destructive cursor-pointer hover:bg-destructive/20'
+                    : 'border-primary/40 bg-primary/10 text-primary'
+                }`}
+              >
+                <span className={`size-1.5 rounded-full ${outbox.failedCount > 0 ? 'bg-destructive' : 'bg-primary animate-pulse'}`} />
+                {outbox.failedCount > 0
+                  ? (t('tracking.outbox.failed', { count: outbox.failedCount }) || `Lỗi đồng bộ: ${outbox.failedCount} (Thử lại)`)
+                  : (t('tracking.outbox.pending', { count: outbox.pendingCount }) || `Đang đồng bộ: ${outbox.pendingCount}`)}
+              </button>
+            )}
             {/* 2. Khôi phục cỡ cột */}
             <button
               type="button"
@@ -4443,12 +4443,18 @@ function Tracking() {
           role={role}
           onClose={() => setBulkEditOpen(false)}
           onApply={(patchMap) => {
+            const batchEntries: Array<{ idKey: string; vendor?: string; patch: Record<string, any> }> = [];
             patchMap.forEach((patch, id) => {
               updateItem(id, patch);
               const matchedItem = selectedRowsList.find((r) => r.ID_Key === id);
-              syncWriteBack(id, matchedItem?.cty_QT, patch);
+              batchEntries.push({
+                idKey: id,
+                vendor: matchedItem?.cty_QT ? String(matchedItem.cty_QT) : undefined,
+                patch,
+              });
             });
-            toast.success(`Đã cập nhật hàng loạt cho ${patchMap.size} lô hàng!`);
+            enqueueBatchSync(batchEntries);
+            toast.success(`Đã cập nhật cục bộ ${patchMap.size} lô — đang đồng bộ hàng loạt lên Google Sheet`);
             playAudioCue('success');
             setBulkEditOpen(false);
             setSelectedLots(new Set());

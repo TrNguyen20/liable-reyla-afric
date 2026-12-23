@@ -1,4 +1,4 @@
-import type { QTItem, Status, Vendor, Workshop } from "@/lib/dynamo-data";
+import { enrichItemIndices, type QTItem, type Status, type Vendor, type Workshop } from "@/lib/dynamo-data";
 
 export const SHEET_URL =
   "https://docs.google.com/spreadsheets/d/1cC9VnRrjf3IgADbzYL1VulrqgcSf2h56XkXEJILdyuE/edit?gid=1963478526#gid=1963478526";
@@ -248,7 +248,7 @@ export function mapRows(rows: Record<string, string>[]): MapResult {
     )
       badDates++;
 
-    items.push({
+    items.push(enrichItemIndices({
       id_nhiet_qt,
       ID_Key,
       id_ma_hang,
@@ -297,7 +297,7 @@ export function mapRows(rows: Record<string, string>[]): MapResult {
       ncc_thongtinkhac1,
       ncc_thongtinkhac2,
       ncc_file1,
-    });
+    }));
   }
 
   return { items, total: rows.length, skipped, duplicates, unknownStatus, estimatedDue, badDates };
@@ -327,31 +327,49 @@ export async function fetchSheetItems(url: string): Promise<MapResult> {
 }
 
 const DB = "dynamo-qt";
+const DB_VERSION = 2;
 const STORE = "dataset";
+export const ROWS_STORE = "rows";
+export const META_STORE = "meta";
+export const OUTBOX_STORE = "outbox";
 
-function openDb(): Promise<IDBDatabase> {
+export function openDynamoDb(): Promise<IDBDatabase> {
   if (typeof window === "undefined" || typeof indexedDB === "undefined") {
     return Promise.reject(new Error("IndexedDB is not available"));
   }
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
+    const req = indexedDB.open(DB, DB_VERSION);
     req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      if (!db.objectStoreNames.contains(ROWS_STORE)) db.createObjectStore(ROWS_STORE, { keyPath: "ID_Key" });
+      if (!db.objectStoreNames.contains(META_STORE)) db.createObjectStore(META_STORE);
+      if (!db.objectStoreNames.contains(OUTBOX_STORE)) db.createObjectStore(OUTBOX_STORE, { keyPath: "ID_Key" });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-export type CachedDataset = { items: QTItem[]; label: string; syncedAt: string };
+export type CachedDataset = { items: QTItem[]; label: string; syncedAt: string; version?: number };
 
-export async function saveDataset(value: CachedDataset) {
+export async function saveCachedSnapshot(value: CachedDataset) {
   if (typeof window === "undefined" || typeof indexedDB === "undefined") return;
   try {
-    const db = await openDb();
+    const db = await openDynamoDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).put(value, "current");
+      const tx = db.transaction([ROWS_STORE, META_STORE], "readwrite");
+      const rowsStore = tx.objectStore(ROWS_STORE);
+      rowsStore.clear();
+      for (const item of value.items) {
+        if (item.ID_Key) {
+          rowsStore.put(item._searchIndex ? item : enrichItemIndices(item));
+        }
+      }
+      tx.objectStore(META_STORE).put(
+        { label: value.label, syncedAt: value.syncedAt, version: value.version ?? 0 },
+        "current",
+      );
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -361,29 +379,104 @@ export async function saveDataset(value: CachedDataset) {
   }
 }
 
-export async function loadDataset(): Promise<CachedDataset | null> {
+export async function patchCachedItems(patches: Map<string, Partial<QTItem>>, meta?: { syncedAt?: string; version?: number }) {
+  if (typeof window === "undefined" || typeof indexedDB === "undefined" || patches.size === 0) return;
+  try {
+    const db = await openDynamoDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([ROWS_STORE, META_STORE], "readwrite");
+      const rowsStore = tx.objectStore(ROWS_STORE);
+      for (const [idKey, patch] of patches) {
+        const getReq = rowsStore.get(idKey);
+        getReq.onsuccess = () => {
+          const existing = getReq.result as QTItem | undefined;
+          if (!existing) return;
+          const merged = enrichItemIndices({ ...existing, ...patch, ID_Key: existing.ID_Key });
+          rowsStore.put(merged);
+        };
+      }
+      if (meta) {
+        const metaStore = tx.objectStore(META_STORE);
+        const metaReq = metaStore.get("current");
+        metaReq.onsuccess = () => {
+          const cur = (metaReq.result as { label: string; syncedAt: string; version?: number } | undefined) ?? {
+            label: "Cache",
+            syncedAt: new Date().toISOString(),
+          };
+          metaStore.put(
+            {
+              ...cur,
+              ...(meta.syncedAt ? { syncedAt: meta.syncedAt } : {}),
+              ...(meta.version !== undefined ? { version: meta.version } : {}),
+            },
+            "current",
+          );
+        };
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    /* cache is best effort */
+  }
+}
+
+export async function loadCachedItems(): Promise<CachedDataset | null> {
   if (typeof window === "undefined" || typeof indexedDB === "undefined") return null;
   try {
-    const db = await openDb();
-    const value = await new Promise<CachedDataset | null>((resolve, reject) => {
+    const db = await openDynamoDb();
+    const meta = await new Promise<{ label: string; syncedAt: string; version?: number } | null>((resolve, reject) => {
+      const req = db.transaction(META_STORE, "readonly").objectStore(META_STORE).get("current");
+      req.onsuccess = () => resolve((req.result as { label: string; syncedAt: string; version?: number }) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    if (meta) {
+      const items = await new Promise<QTItem[]>((resolve, reject) => {
+        const req = db.transaction(ROWS_STORE, "readonly").objectStore(ROWS_STORE).getAll();
+        req.onsuccess = () => resolve((req.result as QTItem[]) ?? []);
+        req.onerror = () => reject(req.error);
+      });
+      db.close();
+      if (items.length > 0) {
+        return { items, label: meta.label, syncedAt: meta.syncedAt, version: meta.version };
+      }
+    }
+    // Legacy v1 fallback & migration
+    const legacy = await new Promise<CachedDataset | null>((resolve, reject) => {
       const req = db.transaction(STORE, "readonly").objectStore(STORE).get("current");
       req.onsuccess = () => resolve((req.result as CachedDataset) ?? null);
       req.onerror = () => reject(req.error);
     });
     db.close();
-    return value;
+    if (legacy?.items?.length) {
+      const enriched = legacy.items.map((it) => (it._searchIndex ? it : enrichItemIndices(it)));
+      void saveCachedSnapshot({ ...legacy, items: enriched });
+      return { ...legacy, items: enriched };
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
+export async function saveDataset(value: CachedDataset) {
+  await saveCachedSnapshot(value);
+}
+
+export async function loadDataset(): Promise<CachedDataset | null> {
+  return loadCachedItems();
+}
+
 export async function clearDataset() {
   if (typeof window === "undefined" || typeof indexedDB === "undefined") return;
   try {
-    const db = await openDb();
+    const db = await openDynamoDb();
     await new Promise<void>((resolve) => {
-      const tx = db.transaction(STORE, "readwrite");
+      const tx = db.transaction([STORE, ROWS_STORE, META_STORE], "readwrite");
       tx.objectStore(STORE).delete("current");
+      tx.objectStore(ROWS_STORE).clear();
+      tx.objectStore(META_STORE).delete("current");
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });

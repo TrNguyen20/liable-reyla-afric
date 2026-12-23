@@ -59,6 +59,12 @@ export type QTItem = {
   ncc_thongtinkhac1?: string | undefined;   // Trường thông tin dự phòng ghi chú 1
   ncc_thongtinkhac2?: string | undefined;   // Trường thông tin dự phòng GHI CHÚ 2
   ncc_file1?: string | undefined;           // Link file scan biên bản xuất xưởng / CHỨNG CHỈ QT
+
+  // 5. Internal precomputed indices (client-side only, never synced to Sheet)
+  _createdAtMs?: number | undefined;
+  _sentAtMs?: number | undefined;
+  _dueAtMs?: number | undefined;
+  _searchIndex?: string | undefined;
 };
 
 export const statuses: Status[] = ['Chờ xuất xưởng', 'Đang tại Vendor', 'Kiểm tra QC', 'Đã nhập kho'];
@@ -112,6 +118,49 @@ export const date = (value: string) => {
   const d = parseFlexibleDate(value);
   return d ? d.toLocaleDateString('vi-VN') : '—';
 };
+
+/** Precompute numeric timestamps and lowercase search index once on ingest/patch. */
+export function enrichItemIndices(item: QTItem): QTItem {
+  const _createdAtMs = parseFlexibleDate(item.ngay_tao || item.ngay_gui_qt || item.ngay_gui_QT)?.getTime() ?? 0;
+  const _sentAtMs = parseFlexibleDate(item.ngay_gui_qt || item.ngay_gui_QT)?.getTime() ?? 0;
+  const _dueAtMs = parseFlexibleDate(item.ncc_ngay_tra_qt || item.han_tra)?.getTime() ?? 0;
+  const _searchIndex = [
+    item.ID_Key,
+    item.id_nhiet_qt,
+    item.ma_hang,
+    item.so_dat_hang,
+    item.So_DatHang,
+    item.vat_lieu,
+    item.do_cung,
+    item.kich_thuoc_sp,
+    item.Kich_Thuoc_SP,
+    item.phong_sx,
+    item.cty_qt,
+    item.cty_QT,
+    item.TrangThai,
+    item.trang_thai,
+    item.ncc_id_lot_qt,
+    item.ncc_name_qt,
+    item.ncc_ket_qua_hrc,
+    item.ncc_ket_qua_qc,
+    item.ncc_tatus,
+    item.ghi_chu_khi_gui,
+    item.ghi_chu,
+    item.ncc_thongtinkhac1,
+    item.ncc_thongtinkhac2,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  return {
+    ...item,
+    _createdAtMs,
+    _sentAtMs,
+    _dueAtMs,
+    _searchIndex,
+  };
+}
 
 export const dateTime = (value: string) => {
   const d = parseFlexibleDate(value);
