@@ -123,7 +123,9 @@ describe('DYNAMO QT-MES: Graphite Wireframe Design System Compliance Tests', () 
   });
 
   it('TC-DS-07: Chuẩn hóa phân bổ kích thước cột Fluid-Fixed Hybrid bảng /tracking', () => {
-    const trackingSrc = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const columnSpecsPath = path.join(rootDir, 'src/components/tracking/column-specs.ts');
+    const trackingSrc =
+      fs.readFileSync(trackingTsxPath, 'utf-8') + '\n' + fs.readFileSync(columnSpecsPath, 'utf-8');
     // Kiểm tra tỷ lệ kích thước mặc định tối ưu
     expect(trackingSrc).toContain('checkbox: 40');
     expect(trackingSrc).toContain('ID_Key: 130');

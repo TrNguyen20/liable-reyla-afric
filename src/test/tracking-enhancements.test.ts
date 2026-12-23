@@ -49,7 +49,10 @@ describe('Tracking Grid Enhancements & Bug Fixes Suite', () => {
   });
 
   describe('TC-GRID-02: Tracking Table UI Controls Invariants', () => {
-    const trackingTsx = fs.readFileSync(path.resolve(__dirname, '../routes/tracking.tsx'), 'utf-8');
+    const trackingTsx =
+      fs.readFileSync(path.resolve(__dirname, '../routes/tracking.tsx'), 'utf-8') +
+      '\n' +
+      fs.readFileSync(path.resolve(__dirname, '../components/tracking/column-specs.ts'), 'utf-8');
 
     it('includes 500 and 1000 in PAGE_SIZES pagination options', () => {
       expect(trackingTsx).toMatch(/PAGE_SIZES\s*=\s*\[[^\]]*500[^\]]*1000[^\]]*\]/);
