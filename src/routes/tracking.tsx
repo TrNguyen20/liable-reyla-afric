@@ -139,6 +139,7 @@ import {
   VENDOR_STATUS_OPTIONS,
   VENDOR_QC_VERDICT_OPTIONS,
 } from '@/hooks/use-tracking-filters';
+import { clampActiveRowIndex, useTrackingKeyboard } from '@/hooks/use-tracking-keyboard';
 
 function Tracking() {
   const { filtered: all, role, updateItem, bulkUpdateItems, loading, pullLive } = useDynamo();
@@ -343,6 +344,7 @@ function Tracking() {
   const [detailLot, setDetailLot] = useState<QTItem | null>(null);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [batchPrintOpen, setBatchPrintOpen] = useState(false);
+  const [activeRowIndex, setActiveRowIndex] = useState<number>(-1);
   const [previewFile, setPreviewFile] = useState<{ url: string; title: string; type: 'image' | 'pdf' } | null>(null);
 
   // Table Fullscreen / Zen Focus Mode State (TASK-006)
@@ -1319,6 +1321,37 @@ function Tracking() {
     }
   };
 
+  // Clamp active keyboard row index whenever filtered page rows change
+  useEffect(() => {
+    setActiveRowIndex((prev) => (prev < 0 ? prev : clampActiveRowIndex(prev, tableRows.length)));
+  }, [tableRows.length, tablePage]);
+
+  useTrackingKeyboard({
+    enabled: !detailLot && !bulkEditOpen && !batchPrintOpen && !columnConfigOpen && !previewFile && !editingCell,
+    rowCount: tableRows.length,
+    activeIndex: activeRowIndex,
+    onChangeIndex: (next) => {
+      setActiveRowIndex(next);
+      if (next >= 0) {
+        rowVirtualizer.scrollToIndex(next, { align: 'auto' });
+      }
+    },
+    onOpenDetail: (idx) => {
+      const target = tableRows[idx];
+      if (target) setDetailLot(target);
+    },
+    onQuickEdit: (idx) => {
+      const target = tableRows[idx];
+      if (target && canEdit) {
+        startInlineEdit(target.ID_Key, 'ghi_chu_khi_gui', target.ghi_chu_khi_gui || target.ghi_chu || '');
+      }
+    },
+    onToggleSelect: (idx) => {
+      const target = tableRows[idx];
+      if (target) toggleSelectLot(target.ID_Key);
+    },
+  });
+
   const selectedRowsList = useMemo(() => rows.filter((r) => selectedLots.has(r.ID_Key)), [rows, selectedLots]);
 
   const selectedSummary = useMemo(() => {
@@ -2105,16 +2138,18 @@ function Tracking() {
                     const r = tableRows[virtualRow.index];
                     if (!r) return null;
                     const isSelected = selectedLots.has(r.ID_Key);
+                    const isActiveKeyboardRow = activeRowIndex === virtualRow.index;
                     const padY = 'py-1';
 
                     return (
                       <tr
                         key={r.ID_Key}
                         data-index={virtualRow.index}
+                        onClick={() => setActiveRowIndex(virtualRow.index)}
                         className={`group h-[34px] transition-colors border-b border-slate-200 dark:border-slate-800 ${isSelected
                           ? 'bg-primary/10 hover:bg-primary/20'
                           : 'odd:bg-card even:bg-secondary/25 hover:bg-secondary/70'
-                          }`}
+                          } ${isActiveKeyboardRow ? 'ring-1 ring-inset ring-primary/60' : ''}`}
                       >
                         {/* 0. Checkbox */}
                         <td
