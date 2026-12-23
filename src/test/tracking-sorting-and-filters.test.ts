@@ -43,7 +43,9 @@ describe('Tracking Sorting & Popover Filters Suite (TDD)', () => {
     const trackingTsx =
       fs.readFileSync(path.resolve(__dirname, '../routes/tracking.tsx'), 'utf-8') +
       '\n' +
-      fs.readFileSync(path.resolve(__dirname, '../components/tracking/column-specs.ts'), 'utf-8');
+      fs.readFileSync(path.resolve(__dirname, '../components/tracking/column-specs.ts'), 'utf-8') +
+      '\n' +
+      fs.readFileSync(path.resolve(__dirname, '../hooks/use-tracking-filters.ts'), 'utf-8');
 
     it('has quoc_gia in SortField and handles quoc_gia in sorting switch', () => {
       expect(trackingTsx).toMatch(/export\s+type\s+SortField\s*=\s*[^;]*'quoc_gia'/);
