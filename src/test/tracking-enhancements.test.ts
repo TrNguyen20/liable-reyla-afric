@@ -52,7 +52,9 @@ describe('Tracking Grid Enhancements & Bug Fixes Suite', () => {
     const trackingTsx =
       fs.readFileSync(path.resolve(__dirname, '../routes/tracking.tsx'), 'utf-8') +
       '\n' +
-      fs.readFileSync(path.resolve(__dirname, '../components/tracking/column-specs.ts'), 'utf-8');
+      fs.readFileSync(path.resolve(__dirname, '../components/tracking/column-specs.ts'), 'utf-8') +
+      '\n' +
+      fs.readFileSync(path.resolve(__dirname, '../components/tracking/tracking-toolbar.tsx'), 'utf-8');
 
     it('includes 500 and 1000 in PAGE_SIZES pagination options', () => {
       expect(trackingTsx).toMatch(/PAGE_SIZES\s*=\s*\[[^\]]*500[^\]]*1000[^\]]*\]/);
@@ -119,12 +121,12 @@ describe('Tracking Grid Enhancements & Bug Fixes Suite', () => {
       // 3. Redundant matched count badge on toolbar must not exist
       expect(trackingTsx).not.toContain("tracking.toolbars.matched");
 
-      // 4. Conditional Xoa tat ca loc button must be placed next to handleResetAllColWidths
-      const resetColIdx = trackingTsx.indexOf('onClick={handleResetAllColWidths}');
-      const resetFiltersIdx = trackingTsx.indexOf('onClick={resetAllFilters}');
+      // 4. Conditional Xoa tat ca loc button must be placed next to onResetAllColWidths in TrackingToolbar
+      const resetColIdx = trackingTsx.indexOf('onClick={onResetAllColWidths}');
+      const resetFiltersIdx = trackingTsx.indexOf('onClick={onResetAllFilters}');
       expect(resetColIdx).toBeGreaterThan(0);
       expect(resetFiltersIdx).toBeGreaterThan(resetColIdx);
-      // Ensure resetAllFilters is in close proximity after handleResetAllColWidths (within 1200 chars)
+      // Ensure onResetAllFilters is in close proximity after onResetAllColWidths (within 1200 chars)
       expect(resetFiltersIdx - resetColIdx).toBeLessThan(1200);
     });
 
