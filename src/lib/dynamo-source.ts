@@ -137,7 +137,7 @@ export function mapRows(rows: Record<string, string>[]): MapResult {
     }
     seen.add(id_nhiet_qt);
 
-    const id_ma_hang = (r["id_ma_hang"] ?? "").trim() || undefined;
+    const id_ma_hang = (r["id_ma_hang"] ?? r["ID_MaHang"] ?? "").trim() || undefined;
     const ngay_tao = (r["ngay_tao"] ?? "").trim() || undefined;
     const nguoi_tao = num(r["nguoi_tao"]) || undefined;
     const quoc_gia = (r["quoc_gia"] ?? "").trim() || "Vietnam";
