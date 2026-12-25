@@ -32,344 +32,37 @@ import { playAudioCue } from '@/lib/audio-cues';
 import { HeatCycleModal, HeatTreatmentCycle } from '@/components/technical-charts';
 import { uploadAttachmentToDrive } from '@/lib/auth.functions';
 
-export type AttachmentType = 'pdf' | 'image' | 'excel' | 'doc' | 'link';
-export type CloudSource = 'gdrive' | 'onedrive' | 'sharepoint' | 'generic';
+import {
+  detectCloudSource,
+  inferFileType,
+  transformToPreviewUrl,
+  extractFileName,
+  middleTruncate,
+  parseAttachments,
+  parseMultiUrls,
+  smartMatchFileToLot,
+  serializeAttachments,
+  getAttachmentBadgeLabel,
+  type AttachmentType,
+  type CloudSource,
+  type AttachmentItem,
+} from '@/components/tracking/attachments/attachment-helpers';
 
-export interface AttachmentItem {
-  id: string;
-  name: string;
-  url: string;
-  type: AttachmentType;
-  source?: CloudSource;
-  size?: string;
-  uploadedAt?: string;
-  note?: string;
-}
-
-/** Detects cloud providers accurately from URL domains */
-export function detectCloudSource(url: string): CloudSource {
-  if (!url || typeof url !== 'string') return 'generic';
-  const lower = url.toLowerCase();
-  if (lower.includes('drive.google.com') || lower.includes('docs.google.com')) {
-    return 'gdrive';
-  }
-  if (lower.includes('onedrive.live.com') || lower.includes('1drv.ms')) {
-    return 'onedrive';
-  }
-  if (lower.includes('sharepoint.com')) {
-    return 'sharepoint';
-  }
-  return 'generic';
-}
-
-/** Inferred file type based on file extension, data URI header, or URL */
-export function inferFileType(url: string, name?: string): AttachmentType {
-  const target = (name || url || '').toLowerCase();
-  if (url.startsWith('data:image/') || /\.(png|jpe?g|gif|webp|svg|bmp)(\?.*)?$/i.test(target)) {
-    return 'image';
-  }
-  if (url.startsWith('data:application/pdf') || /\.pdf(\?.*)?$/i.test(target)) {
-    return 'pdf';
-  }
-  if (/\.(xlsx?|csv|tsv)(\?.*)?$/i.test(target)) {
-    return 'excel';
-  }
-  if (/\.(docx?|odt|rtf|txt)(\?.*)?$/i.test(target)) {
-    return 'doc';
-  }
-  return 'link';
-}
-
-/** Transforms external Cloud URLs (like Google Drive) into embeddable preview URLs */
-export function transformToPreviewUrl(url: string): string {
-  if (!url || typeof url !== 'string') return url;
-  // Google Drive: https://drive.google.com/file/d/FILE_ID/view... -> /preview
-  if (url.includes('drive.google.com/file/d/')) {
-    const match = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-    if (match && match[1]) {
-      return `https://drive.google.com/file/d/${match[1]}/preview`;
-    }
-  }
-  // Google Docs/Sheets/Slides view -> preview
-  if (url.includes('docs.google.com') && url.includes('/edit')) {
-    return url.replace(/\/edit.*$/, '/preview');
-  }
-  return url;
-}
-
-/** Extracts a clean display name from URL or Data URI */
-export function extractFileName(url: string, defaultPrefix = 'tệp_đính_kèm'): string {
-  if (url.startsWith('data:')) {
-    const mimeMatch = url.match(/^data:([^;]+);/);
-    const ext = mimeMatch?.[1]?.split('/')[1] || 'bin';
-    return `${defaultPrefix}_${Date.now().toString().slice(-4)}.${ext}`;
-  }
-  try {
-    const parsed = new URL(url);
-    const lower = parsed.hostname.toLowerCase();
-
-    // Thông minh: Nếu là link Google Drive, không lấy tên cụt là 'view' hay 'edit'
-    if (lower.includes('drive.google.com') || lower.includes('docs.google.com')) {
-      // 0. Nếu defaultPrefix được truyền vào là một mã hàng cụ thể (không phải prefix chung chung như tệp_đính_kèm/Liên kết/Tài liệu)
-      const isGenericPrefix = !defaultPrefix || 
-        defaultPrefix === 'tệp_đính_kèm' || 
-        defaultPrefix === 'Liên kết' || 
-        defaultPrefix === 'Tài liệu' ||
-        defaultPrefix === 'link';
-      if (!isGenericPrefix) {
-        let cleanPrefix = defaultPrefix.trim().replace(/\.pdf$/i, '');
-        // Tự động bóc tách chỉ giữ lại Mã Hàng nếu prefix là mã gộp dạng P261024427_1072-F33
-        if (cleanPrefix.includes('_')) {
-          const parts = cleanPrefix.split('_');
-          const lastPart = parts[parts.length - 1];
-          if (lastPart && lastPart.length >= 2) {
-            cleanPrefix = lastPart;
-          }
-        }
-        return `${cleanPrefix}.pdf`;
-      }
-
-      // 1. Kiểm tra xem query parameters có mang mã hàng / tên gợi nhớ không
-      const itemCodeParam = parsed.searchParams.get('itemCode') || 
-                            parsed.searchParams.get('ma_hang') || 
-                            parsed.searchParams.get('code') || 
-                            parsed.searchParams.get('title') ||
-                            parsed.searchParams.get('name');
-      if (itemCodeParam && itemCodeParam.trim()) {
-        const cleanCode = itemCodeParam.trim().replace(/\.pdf$/i, '');
-        return `${cleanCode}_ChungChi.pdf`;
-      }
-
-      const match = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-      if (match && match[1]) {
-        return `GoogleDrive_${match[1].slice(0, 8)}.pdf`;
-      }
-      return 'Tài liệu Google Drive';
-    }
-
-    // Nếu là OneDrive/SharePoint
-    if (lower.includes('1drv.ms') || lower.includes('onedrive') || lower.includes('sharepoint.com')) {
-      return 'Tài liệu Cloud OneDrive';
-    }
-
-    const segments = parsed.pathname.split('/').filter(Boolean);
-    const last = segments[segments.length - 1];
-    if (last && last.length > 2 && last !== 'view' && last !== 'preview' && last !== 'edit') {
-      return decodeURIComponent(last);
-    }
-    return parsed.hostname + (parsed.pathname !== '/' ? parsed.pathname : '');
-  } catch {
-    const rawName = url.split('/').pop()?.split('?')[0];
-    if (rawName && rawName !== 'view' && rawName !== 'edit') {
-      return rawName;
-    }
-    return `${defaultPrefix}.link`;
-  }
-}
-
-/** Truncates a string in the middle while strictly preserving file extension */
-export function middleTruncate(name: string, maxLength = 26): string {
-  if (!name || name.length <= maxLength) return name;
-  const lastDot = name.lastIndexOf('.');
-  if (lastDot > 0 && lastDot > name.length - 8) {
-    const ext = name.slice(lastDot);
-    const base = name.slice(0, lastDot);
-    const keepChars = maxLength - ext.length - 3;
-    if (keepChars > 4) {
-      const front = Math.ceil(keepChars * 0.6);
-      const back = Math.floor(keepChars * 0.4);
-      return `${base.slice(0, front)}…${base.slice(-back)}${ext}`;
-    }
-  }
-  const front = Math.ceil((maxLength - 3) / 2);
-  const back = Math.floor((maxLength - 3) / 2);
-  return `${name.slice(0, front)}…${name.slice(-back)}`;
-}
-
-/** Parses raw cell string (single URL, comma/newline separated, or JSON array) */
-export function parseAttachments(raw: string | null | undefined, defaultPrefix?: string): AttachmentItem[] {
-  if (!raw || !raw.trim()) return [];
-  const trimmed = raw.trim();
-
-  // 1. JSON Array format
-  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) {
-        return parsed
-          .filter((item) => item && typeof item === 'object' && item.url)
-          .map((item, idx) => ({
-            id: String(item.id || `att-${idx}-${Date.now()}`),
-            name: String(item.name || extractFileName(item.url, defaultPrefix)),
-            url: String(item.url),
-            type: item.type || inferFileType(item.url, item.name),
-            source: item.source || detectCloudSource(item.url),
-            size: item.size || undefined,
-            uploadedAt: item.uploadedAt || undefined,
-            note: item.note || undefined,
-          }));
-      }
-    } catch {
-      // Fallback to plain string parser below
-    }
-  }
-
-  // 2. Data URI guard: base64 Data URIs contain semicolons and commas (e.g. data:image/png;base64,...).
-  // Strictly avoid regex split(/[\n,;]+/) which chops a single Data URI into 3 broken fragments!
-  if (trimmed.startsWith('data:')) {
-    return [
-      {
-        id: 'att-data-1',
-        name: extractFileName(trimmed, defaultPrefix),
-        url: trimmed,
-        type: inferFileType(trimmed),
-        source: 'generic',
-      },
-    ];
-  }
-
-  // 3. Newline or comma/semicolon delimited URLs
-  const lines = trimmed
-    .split(/[\n,;]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  if (lines.length > 1) {
-    return lines.map((url, idx) => ({
-      id: `att-${idx}-${idx * 17}`,
-      name: extractFileName(url, defaultPrefix),
-      url,
-      type: inferFileType(url),
-      source: detectCloudSource(url),
-    }));
-  }
-
-  // 4. Single URL
-  return [
-    {
-      id: 'att-single-1',
-      name: extractFileName(trimmed, defaultPrefix),
-      url: trimmed,
-      type: inferFileType(trimmed),
-      source: detectCloudSource(trimmed),
-    },
-  ];
-}
-
-/** Parses multi-line or comma separated URLs into structured AttachmentItems */
-export function parseMultiUrls(rawText: string, defaultPrefix = 'Liên kết'): AttachmentItem[] {
-  if (!rawText || !rawText.trim()) return [];
-
-  // Tách theo dòng trước để bảo toàn từng dòng có thể chứa cặp [Mã Hàng] [Link]
-  const rawLines = rawText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  const candidateEntries: { url: string; lineHint?: string }[] = [];
-
-  const urlRegex = /(https?:\/\/[^\s,;]+)/g;
-
-  for (const line of rawLines) {
-    const urlsInLine = line.match(urlRegex);
-    if (urlsInLine && urlsInLine.length > 0) {
-      for (const u of urlsInLine) {
-        // Lấy phần text còn lại trong dòng trừ link ra để tìm gợi ý mã hàng
-        const remainingText = line.replace(u, '').trim();
-        candidateEntries.push({ url: u, lineHint: remainingText });
-      }
-    } else {
-      // Trường hợp dán danh sách URL phân tách bằng phẩy hoặc chấm phẩy trên cùng 1 dòng
-      const parts = line.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
-      for (const p of parts) {
-        if (/^https?:\/\//i.test(p)) {
-          candidateEntries.push({ url: p });
-        }
-      }
-    }
-  }
-
-  const validUrls: AttachmentItem[] = [];
-  for (let i = 0; i < candidateEntries.length; i++) {
-    const entry = candidateEntries[i];
-    if (!entry) continue;
-    try {
-      new URL(entry.url);
-      const cloud = detectCloudSource(entry.url);
-
-      // Nếu có lineHint chứa mã nhận diện (VD: P260604720, 9690-C17, 2439-P2)
-      let customName = '';
-      if (entry.lineHint) {
-        const cleanHint = entry.lineHint.replace(/[\t\r\n:,]+/g, ' ').trim();
-        const codeToken = cleanHint.split(/\s+/).find((t) => /^[A-Za-z0-9_-]{3,}$/.test(t));
-        if (codeToken) {
-          customName = `${codeToken}_ChungChi.pdf`;
-        }
-      }
-
-      const name = customName || extractFileName(entry.url, defaultPrefix);
-      validUrls.push({
-        id: `url-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-        name,
-        url: entry.url,
-        type: inferFileType(entry.url),
-        source: cloud,
-        size:
-          cloud === 'gdrive'
-            ? 'Google Drive'
-            : cloud === 'onedrive'
-            ? 'OneDrive'
-            : cloud === 'sharepoint'
-            ? 'SharePoint'
-            : 'Liên kết ngoài',
-        uploadedAt: new Date().toISOString(),
-      });
-    } catch {
-      // Skip invalid URLs
-    }
-  }
-  return validUrls;
-}
-
-/** Matches file name to lot code, part drawing code, order number or lot key */
-export function smartMatchFileToLot(
-  fileName: string,
-  lotCode?: string,
-  partCode?: string,
-  orderNumber?: string,
-  lotKey?: string
-): boolean {
-  if (!fileName) return false;
-  const cleanStr = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/\.[a-z0-9]+$/i, '') // remove extension
-      .replace(/[^a-z0-9]/gi, ''); // remove non-alphanumeric
-
-  const cleanFile = cleanStr(fileName);
-  if (!cleanFile) return false;
-
-  // Thu thập các token con từ lotKey (VD: P260604720_1036-Z2 -> P260604720, 1036-Z2, 1036, Z2)
-  const lotKeyTokens: string[] = [];
-  if (lotKey) {
-    const rawTokens = lotKey.split(/[^a-zA-Z0-9]+/);
-    for (const t of rawTokens) {
-      if (t && t.length >= 3) {
-        lotKeyTokens.push(t);
-      }
-    }
-  }
-
-  const candidates = [lotCode, partCode, orderNumber, lotKey, ...lotKeyTokens];
-  for (const cand of candidates) {
-    if (cand) {
-      const cleanCand = cleanStr(cand);
-      if (cleanCand && cleanCand.length >= 3) {
-        if (cleanFile.includes(cleanCand) || cleanCand.includes(cleanFile)) {
-          return true;
-        }
-      }
-    }
-  }
-
-  return false;
-}
+export {
+  detectCloudSource,
+  inferFileType,
+  transformToPreviewUrl,
+  extractFileName,
+  middleTruncate,
+  parseAttachments,
+  parseMultiUrls,
+  smartMatchFileToLot,
+  serializeAttachments,
+  getAttachmentBadgeLabel,
+  type AttachmentType,
+  type CloudSource,
+  type AttachmentItem,
+};
 
 /** Compresses image via HTML5 Canvas under maxSizeBytes (default < 45KB, or higher for Drive uploads) */
 export async function compressImageFile(file: File, maxSizeBytes = 46080, maxDim = 1000): Promise<string> {
@@ -416,21 +109,6 @@ export async function compressImageFile(file: File, maxSizeBytes = 46080, maxDim
     };
     reader.readAsDataURL(file);
   });
-}
-
-/** Serializes AttachmentItems back into storage string for Google Sheets */
-export function serializeAttachments(items: AttachmentItem[]): string {
-  if (!items || items.length === 0) return '';
-  const first = items[0];
-  if (items.length === 1 && first) {
-    // If it's a Data URI or contains commas/newlines, use JSON to preserve the file's original name and integrity
-    if (first.url.startsWith('data:') || first.url.includes(',') || first.url.includes('\n')) {
-      return JSON.stringify(items);
-    }
-    // Single plain URL for maximum compatibility with Google Sheets formulas & AppSheet
-    return first.url;
-  }
-  return JSON.stringify(items);
 }
 
 // Format badge styles based on file type or cloud source
@@ -483,19 +161,6 @@ export function renderFileTypeBadge(type: AttachmentType, source?: CloudSource) 
         </span>
       );
   }
-}
-
-/** Returns unified clean badge label for populated attachments cell: PDF (N), URL (N), IMG (N), TỆP (N) */
-export function getAttachmentBadgeLabel(items: AttachmentItem[]): string {
-  if (!items || items.length === 0) return '';
-  const count = items.length;
-  const allPdf = items.every((i) => i.type === 'pdf');
-  if (allPdf) return `PDF (${count})`;
-  const allUrl = items.every((i) => i.type === 'link');
-  if (allUrl) return `URL (${count})`;
-  const allImg = items.every((i) => i.type === 'image');
-  if (allImg) return `IMG (${count})`;
-  return `TỆP (${count})`;
 }
 
 export function renderFileIcon(type: AttachmentType, source?: CloudSource) {
