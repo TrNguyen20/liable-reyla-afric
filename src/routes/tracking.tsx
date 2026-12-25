@@ -1,6 +1,6 @@
-// Invariant statuses: WAIT, TRANSIT, STOCKED, PASS, FAIL, PENDING
+// Invariant statuses: WAIT, HEAT, TRANSIT, DONE, STOCKED, PASS, FAIL
 import { createFileRoute } from '@tanstack/react-router';
-import { useEffect, useMemo, useState, useRef, useCallback, memo } from 'react';
+import { useEffect, useMemo, useState, useRef, useCallback, useDeferredValue, memo } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { JobTicketButton, BatchJobTicketModal } from '@/components/job-ticket';
 import { LotUpdateButton } from '@/components/lot-update-dialog';
@@ -52,7 +52,7 @@ import { useTranslation } from '@/i18n';
 import { playAudioCue } from '@/lib/audio-cues';
 import { date, dateTime, parseFlexibleDate, money, number, type QTItem, type Status, type Workshop, type Vendor } from '@/lib/dynamo-data';
 import { formatVendorName, canViewPricing } from '@/lib/dynamo-auth';
-import { updateLotProgress } from '@/lib/auth.functions';
+import { enqueueBatchSync, enqueueLotSync, useOutboxStatus } from '@/lib/sync-outbox';
 import { isMaterialEquivalent } from '@/lib/materials-data';
 import {
   hasValidDue,
@@ -94,723 +94,54 @@ export const Route = createFileRoute('/tracking')({
   component: Tracking,
 });
 
-export type Focus = 'overdue' | 'due_soon' | 'est_due' | 'sync_failed' | 'no_qc' | 'qc_fail' | 'open' | 'stocked';
-const FOCUS: { key: Focus; label: string; tone: string }[] = [
-  { key: 'overdue', label: 'Lô quá hạn', tone: 'border-destructive/60 bg-destructive/15 text-destructive' },
-  { key: 'due_soon', label: 'Cận hạn 48h', tone: 'border-warning/60 bg-warning/15 text-warning' },
-  { key: 'open', label: 'Lô đang mở', tone: 'border-info/60 bg-info/15 text-info' },
-  { key: 'stocked', label: 'Đã hoàn tất', tone: 'border-run/60 bg-run/15 text-run' },
-  { key: 'est_due', label: 'Hạn trả ước tính', tone: 'border-border bg-secondary text-muted-foreground' },
-  { key: 'sync_failed', label: 'Ghi Sheet lỗi', tone: 'border-warning/60 bg-warning/15 text-warning' },
-  { key: 'no_qc', label: 'Nhập kho chưa QC', tone: 'border-info/60 bg-info/15 text-info' },
-  { key: 'qc_fail', label: 'QC không đạt', tone: 'border-destructive/60 bg-destructive/15 text-destructive' },
-];
+import {
+  FOCUS,
+  PAGE_SIZES,
+  ymd,
+  DAY,
+  VIEW_SPEC_KEYS,
+  COLUMN_VIEW_SPECS,
+  isColumnVisibleInView,
+  ACTIVE_GRID_COLUMNS,
+  DEFAULT_COL_WIDTHS,
+  MIN_COL_WIDTHS,
+  defaultFilters,
+  type Focus,
+  type SortField,
+  type SortDirection,
+  type ColumnKey,
+  type ColumnView,
+  type TableDensity,
+  type TableFilterState,
+} from '@/components/tracking/column-specs';
 
-const PAGE_SIZES = [30, 50, 100, 200, 500, 1000];
-const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const DAY = 86400000;
-
-export type SortField =
-  | 'ID_Key'
-  | 'So_DatHang'
-  | 'so_dat_hang'
-  | 'phong_sx'
-  | 'ma_hang'
-  | 'ngay_tao'
-  | 'nguoi_tao'
-  | 'quoc_gia'
-  | 'doi_tuong_hang'
-  | 'id_ma_hang'
-  | 'vat_lieu'
-  | 'do_cung'
-  | 'kich_thuoc_sp'
-  | 'so_luong'
-  | 'kg_lot'
-  | 'kg_Lot'
-  | 'don_vi_tinh'
-  | 'so_luong_tinh'
-  | 'don_gia'
-  | 'thanh_tien'
-  | 'cty_QT'
-  | 'cty_qt'
-  | 'trang_thai'
-  | 'TrangThai'
-  | 'ten_file_dat_hang'
-  | 'ghi_chu_khi_gui'
-  | 'qc'
-  | 'ngay_gui_QT'
-  | 'ngay_gui_qt'
-  | 'han_tra'
-  | 'ghi_chu'
-  | 'ncc_ngay_qt'
-  | 'ncc_ngay_tra_qt'
-  | 'ncc_id_lot_qt'
-  | 'ncc_name_qt'
-  | 'ncc_giando'
-  | 'ncc_ket_qua_hrc'
-  | 'ncc_ket_qua_qc'
-  | 'ncc_don_gia'
-  | 'ncc_tatus'
-  | 'ncc_thongtinkhac1'
-  | 'ncc_thongtinkhac2'
-  | 'ncc_file1';
-
-type SortDirection = 'asc' | 'desc';
-
-export type ColumnKey =
-  | 'checkbox'
-  | 'ma_hang'
-  | 'ngay_tao'
-  | 'nguoi_tao'
-  | 'quoc_gia'
-  | 'phong_sx'
-  | 'doi_tuong_hang'
-  | 'id_ma_hang'
-  | 'so_luong'
-  | 'vat_lieu'
-  | 'do_cung'
-  | 'kich_thuoc_sp'
-  | 'kg_lot'
-  | 'don_vi_tinh'
-  | 'so_luong_tinh'
-  | 'don_gia'
-  | 'thanh_tien'
-  | 'ty_gia'
-  | 'ngay_gui_qt'
-  | 'cty_qt'
-  | 'trang_thai'
-  | 'so_dat_hang'
-  | 'ten_file_dat_hang'
-  | 'ghi_chu_khi_gui'
-  | 'ncc_ngay_qt'
-  | 'ncc_ngay_tra_qt'
-  | 'ncc_id_lot_qt'
-  | 'ncc_name_qt'
-  | 'ncc_giando'
-  | 'ncc_ket_qua_hrc'
-  | 'ncc_ket_qua_qc'
-  | 'ncc_don_gia'
-  | 'ncc_tatus'
-  | 'ncc_thongtinkhac1'
-  | 'ncc_thongtinkhac2'
-  | 'ncc_file1'
-  | 'ticket'
-  | 'ID_Key'
-  | 'So_DatHang'
-  | 'kg_Lot'
-  | 'cty_QT'
-  | 'TrangThai'
-  | 'qc'
-  | 'ngay_gui_QT'
-  | 'han_tra'
-  | 'ghi_chu';
-
-export type ColumnView = 'ALL' | 'DOCS' | 'TECH' | 'COMM' | 'VENDOR_QC' | 'CUSTOM';
-
-export const VIEW_SPEC_KEYS: Record<ColumnView, { label: string; shortLabel: string; desc: string }> = {
-  ALL: { label: 'tracking.views.all', shortLabel: 'tracking.views.allShort', desc: 'tracking.views.allDesc' },
-  DOCS: { label: 'tracking.views.docs', shortLabel: 'tracking.views.docsShort', desc: 'tracking.views.docsDesc' },
-  TECH: { label: 'tracking.views.tech', shortLabel: 'tracking.views.techShort', desc: 'tracking.views.techDesc' },
-  COMM: { label: 'tracking.views.comm', shortLabel: 'tracking.views.commShort', desc: 'tracking.views.commDesc' },
-  VENDOR_QC: { label: 'tracking.views.vendor', shortLabel: 'tracking.views.vendorShort', desc: 'tracking.views.vendorDesc' },
-  CUSTOM: { label: 'tracking.views.custom', shortLabel: 'tracking.views.customShort', desc: 'tracking.views.customDesc' },
+export {
+  VIEW_SPEC_KEYS,
+  COLUMN_VIEW_SPECS,
+  isColumnVisibleInView,
+  ACTIVE_GRID_COLUMNS,
+  type Focus,
+  type SortField,
+  type ColumnKey,
+  type ColumnView,
+  type TableDensity,
 };
 
-export const COLUMN_VIEW_SPECS: Record<ColumnView, { label: string; shortLabel: string; description: string }> = {
-  ALL: {
-    label: 'Tất cả cột (36)',
-    shortLabel: 'Tất cả (36)',
-    description: 'Toàn bộ 36 cột từ Google Sheets mới',
-  },
-  DOCS: {
-    label: 'Hình 0: 📎 Tài liệu & File đính kèm',
-    shortLabel: '📎 Tài liệu',
-    description: 'Hồ sơ bản vẽ, file đơn đặt hàng PO, giản đồ nhiệt, file đính kèm NCC và phiếu A4',
-  },
-  TECH: {
-    label: 'Hình 1: Kỹ thuật',
-    shortLabel: '⚙️ Kỹ thuật',
-    description: 'Mã bản vẽ, vật liệu, độ cứng, quy cách, số lượng, khối lượng kg',
-  },
-  COMM: {
-    label: 'Hình 2: Đơn giá & PO',
-    shortLabel: '🏷️ Đơn giá & PO',
-    description: 'Đơn giá, thành tiền, ngày gửi, hạn trả, đơn hàng PO, đối tác',
-  },
-  VENDOR_QC: {
-    label: 'Hình 3: NCC Ghi',
-    shortLabel: '🖋️ NCC Ghi',
-    description: 'Hạn trả NCC, mã mẻ lò, giản đồ nhiệt, đo HRC, nghiệm thu QC, báo giá',
-  },
-  CUSTOM: {
-    label: 'Hình 4: ⭐ Tùy chỉnh (Cá nhân)',
-    shortLabel: '⭐ Tùy chỉnh',
-    description: 'Cấu hình cột tùy biến theo nhu cầu cá nhân lưu trên trình duyệt',
-  },
-};
-
-export function isColumnVisibleInView(colKey: string, view: ColumnView): boolean {
-  if (colKey === 'checkbox' || colKey === 'ma_hang' || colKey === 'ticket') {
-    return true;
-  }
-
-  if (view === 'ALL' || view === 'CUSTOM') return true;
-
-  if (view === 'DOCS') {
-    return [
-      'phong_sx',
-      'id_ma_hang',
-      'so_dat_hang',
-      'So_DatHang',
-      'ten_file_dat_hang',
-      'ncc_giando',
-      'ncc_file1',
-      'ncc_name_qt',
-      'ghi_chu_khi_gui',
-      'ghi_chu',
-    ].includes(colKey);
-  }
-
-  if (view === 'TECH') {
-    return [
-      'ngay_tao',
-      'nguoi_tao',
-      'quoc_gia',
-      'phong_sx',
-      'doi_tuong_hang',
-      'id_ma_hang',
-      'so_luong',
-      'vat_lieu',
-      'do_cung',
-      'kich_thuoc_sp',
-      'kg_Lot',
-      'kg_lot',
-      'don_vi_tinh',
-      'so_luong_tinh',
-    ].includes(colKey);
-  }
-
-  if (view === 'COMM') {
-    return [
-      'phong_sx',
-      'don_gia',
-      'thanh_tien',
-      'ty_gia',
-      'ngay_gui_qt',
-      'ngay_gui_QT',
-      'cty_qt',
-      'cty_QT',
-      'trang_thai',
-      'TrangThai',
-      'han_tra',
-      'so_dat_hang',
-      'So_DatHang',
-      'ten_file_dat_hang',
-      'ghi_chu_khi_gui',
-      'ghi_chu',
-    ].includes(colKey);
-  }
-
-  if (view === 'VENDOR_QC') {
-    return [
-      'cty_qt',
-      'cty_QT',
-      'ncc_ngay_qt',
-      'ncc_ngay_tra_qt',
-      'ncc_id_lot_qt',
-      'ncc_name_qt',
-      'ncc_giando',
-      'ncc_ket_qua_hrc',
-      'ncc_ket_qua_qc',
-      'ncc_don_gia',
-      'ncc_tatus',
-      'ncc_thongtinkhac1',
-      'ncc_thongtinkhac2',
-      'ncc_file1',
-    ].includes(colKey);
-  }
-
-  return true;
-}
-
-export const ACTIVE_GRID_COLUMNS: ColumnKey[] = [
-  'checkbox',
-  'ma_hang',
-  'ngay_tao',
-  'nguoi_tao',
-  'quoc_gia',
-  'phong_sx',
-  'doi_tuong_hang',
-  'id_ma_hang',
-  'so_luong',
-  'vat_lieu',
-  'do_cung',
-  'kich_thuoc_sp',
-  'kg_lot',
-  'don_vi_tinh',
-  'so_luong_tinh',
-  'don_gia',
-  'thanh_tien',
-  'ty_gia',
-  'ngay_gui_qt',
-  'cty_qt',
-  'trang_thai',
-  'so_dat_hang',
-  'ten_file_dat_hang',
-  'ghi_chu_khi_gui',
-  'ncc_ngay_qt',
-  'ncc_ngay_tra_qt',
-  'ncc_id_lot_qt',
-  'ncc_name_qt',
-  'ncc_giando',
-  'ncc_ket_qua_hrc',
-  'ncc_ket_qua_qc',
-  'ncc_don_gia',
-  'ncc_tatus',
-  'ncc_thongtinkhac1',
-  'ncc_thongtinkhac2',
-  'ncc_file1',
-  'ticket',
-];
-
-export type TableDensity = 'compact' | 'normal';
-
-const DEFAULT_COL_WIDTHS: Record<ColumnKey, number> = {
-  checkbox: 40,
-  ma_hang: 130,
-  ngay_tao: 145,
-  nguoi_tao: 100,
-  quoc_gia: 105,
-  phong_sx: 110,
-  doi_tuong_hang: 105,
-  id_ma_hang: 165,
-  so_luong: 70,
-  vat_lieu: 105,
-  do_cung: 110,
-  kich_thuoc_sp: 125,
-  kg_lot: 70,
-  don_vi_tinh: 70,
-  so_luong_tinh: 80,
-  don_gia: 90,
-  thanh_tien: 110,
-  ty_gia: 60,
-  ngay_gui_qt: 115,
-  cty_qt: 115,
-  trang_thai: 130,
-  so_dat_hang: 140,
-  ten_file_dat_hang: 100,
-  ghi_chu_khi_gui: 140,
-  ncc_ngay_qt: 115,
-  ncc_ngay_tra_qt: 115,
-  ncc_id_lot_qt: 110,
-  ncc_name_qt: 110,
-  ncc_giando: 135,
-  ncc_ket_qua_hrc: 120,
-  ncc_ket_qua_qc: 175,
-  ncc_don_gia: 115,
-  ncc_tatus: 145,
-  ncc_thongtinkhac1: 125,
-  ncc_thongtinkhac2: 125,
-  ncc_file1: 125,
-  ticket: 64,
-  ID_Key: 130,
-  So_DatHang: 120,
-  kg_Lot: 70,
-  cty_QT: 125,
-  TrangThai: 110,
-  qc: 100,
-  ngay_gui_QT: 115,
-  han_tra: 115,
-  ghi_chu: 165,
-};
-
-// Minimum content-aware widths: prevents columns from collapsing below title/icon/cell content
-const MIN_COL_WIDTHS: Record<ColumnKey, number> = {
-  checkbox: 40,
-  ma_hang: 110,
-  ngay_tao: 110,
-  nguoi_tao: 70,
-  quoc_gia: 70,
-  phong_sx: 70,
-  doi_tuong_hang: 80,
-  id_ma_hang: 110,
-  so_luong: 60,
-  vat_lieu: 100,
-  do_cung: 100,
-  kich_thuoc_sp: 90,
-  kg_lot: 60,
-  don_vi_tinh: 50,
-  so_luong_tinh: 60,
-  don_gia: 70,
-  thanh_tien: 80,
-  ty_gia: 50,
-  ngay_gui_qt: 110,
-  cty_qt: 105,
-  trang_thai: 115,
-  so_dat_hang: 110,
-  ten_file_dat_hang: 70,
-  ghi_chu_khi_gui: 100,
-  ncc_ngay_qt: 90,
-  ncc_ngay_tra_qt: 90,
-  ncc_id_lot_qt: 80,
-  ncc_name_qt: 80,
-  ncc_giando: 70,
-  ncc_ket_qua_hrc: 70,
-  ncc_ket_qua_qc: 70,
-  ncc_don_gia: 70,
-  ncc_tatus: 80,
-  ncc_thongtinkhac1: 80,
-  ncc_thongtinkhac2: 80,
-  ncc_file1: 70,
-  ticket: 64,
-  ID_Key: 110,
-  So_DatHang: 110,
-  kg_Lot: 60,
-  cty_QT: 100,
-  TrangThai: 90,
-  qc: 80,
-  ngay_gui_QT: 90,
-  han_tra: 90,
-  ghi_chu: 100,
-};
-
-interface TableFilterState {
-  idKeySearch: string;
-  orderSearch: string;
-  workshops: Workshop[];
-  itemSearch: string;
-  materials: string[];
-  hardnessSearch: string;
-  missingHardnessOnly: boolean;
-  qtyMin: string;
-  qtyMax: string;
-  kgMin: string;
-  kgMax: string;
-  vendors: string[];
-  logistics: Logistics[];
-  qcStates: QcState[];
-  sendFrom: string;
-  sendTo: string;
-  dueFrom: string;
-  dueTo: string;
-  missingDueOnly: boolean;
-  noteSearch: string;
-  hasNoteOnly: boolean;
-  overdueOnly: boolean;
-  dueSoonOnly: boolean;
-  openOnly: boolean;
-  stockedOnly: boolean;
-  noQcOnly: boolean;
-  syncFailedOnly: boolean;
-  createdFrom?: string;
-  createdTo?: string;
-  targetItemSearch?: string;
-  sheetStatusSearch?: string;
-  vendorQcVerdicts?: string[];
-  countries?: string[];
-  targetItems?: string[];
-  sheetStatuses?: string[];
-  vendorStatuses?: string[];
-}
-
-const defaultFilters: TableFilterState = {
-  idKeySearch: '',
-  orderSearch: '',
-  workshops: [],
-  itemSearch: '',
-  materials: [],
-  hardnessSearch: '',
-  missingHardnessOnly: false,
-  qtyMin: '',
-  qtyMax: '',
-  kgMin: '',
-  kgMax: '',
-  vendors: [],
-  logistics: [],
-  qcStates: [],
-  sendFrom: '',
-  sendTo: '',
-  dueFrom: '',
-  dueTo: '',
-  missingDueOnly: false,
-  noteSearch: '',
-  hasNoteOnly: false,
-  overdueOnly: false,
-  dueSoonOnly: false,
-  openOnly: false,
-  stockedOnly: false,
-  noQcOnly: false,
-  syncFailedOnly: false,
-  createdFrom: '',
-  createdTo: '',
-  targetItemSearch: '',
-  sheetStatusSearch: '',
-  vendorQcVerdicts: [],
-  countries: [],
-  targetItems: [],
-  sheetStatuses: [],
-  vendorStatuses: [],
-};
-
-function DistinctValueFilterPopover({
-  title,
-  values,
-  selected = [],
-  onChange,
-  counts,
-}: {
-  title: string;
-  values: string[];
-  selected?: string[] | undefined;
-  onChange: (newSelected: string[]) => void;
-  counts?: Record<string, number> | undefined;
-}) {
-  const [search, setSearch] = useState('');
-  const safeSelected = selected ?? [];
-  const filtered = useMemo(() => {
-    if (!search.trim()) return values;
-    const q = search.trim().toLowerCase();
-    return values.filter((v) => v.toLowerCase().includes(q));
-  }, [values, search]);
-
-  const allSelected = values.length > 0 && values.every((v) => safeSelected.includes(v));
-
-  const toggleAll = () => {
-    if (allSelected) {
-      onChange([]);
-    } else {
-      onChange([...values]);
-    }
-  };
-
-  const toggleItem = (val: string) => {
-    if (safeSelected.includes(val)) {
-      onChange(safeSelected.filter((s) => s !== val));
-    } else {
-      onChange([...safeSelected, val]);
-    }
-  };
-
-  return (
-    <div className="space-y-2 p-1 text-xs">
-      <div className="flex items-center justify-between pb-1.5 border-b border-border/60">
-        <span className="font-mono font-bold text-[10px] uppercase tracking-wider text-muted-foreground">
-          {title}
-        </span>
-        <button
-          type="button"
-          onClick={toggleAll}
-          className="text-[10px] font-mono font-semibold text-primary hover:underline cursor-pointer"
-        >
-          {allSelected ? 'Bỏ chọn' : 'Chọn tất cả'}
-        </button>
-      </div>
-
-      <div className="relative">
-        <Search size={11} className="absolute left-2 top-2 text-muted-foreground" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Tìm kiếm..."
-          className="w-full h-7 pl-6 pr-2 text-xs rounded-xs border border-border bg-background font-mono focus:border-primary outline-none"
-        />
-      </div>
-
-      <div className="max-h-52 overflow-y-auto space-y-1 pr-1 font-mono text-[11px]">
-        {filtered.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground italic py-2 text-center">Không tìm thấy</p>
-        ) : (
-          filtered.map((val) => {
-            const isChecked = safeSelected.includes(val);
-            const count = counts ? counts[val] : undefined;
-            return (
-              <label
-                key={val}
-                className={`flex items-center justify-between gap-2 px-1.5 py-1 rounded-xs cursor-pointer select-none transition-colors ${isChecked ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-secondary text-foreground'
-                  }`}
-              >
-                <div className="flex items-center gap-1.5 truncate">
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => toggleItem(val)}
-                    className="size-3.5 rounded-xs border-border text-primary focus:ring-primary accent-primary cursor-pointer"
-                  />
-                  <span className="truncate">{val || '(Trống)'}</span>
-                </div>
-                {count !== undefined && (
-                  <span className="text-[10px] text-muted-foreground tabular-nums shrink-0">
-                    ({count})
-                  </span>
-                )}
-              </label>
-            );
-          })
-        )}
-      </div>
-
-      {safeSelected.length > 0 && (
-        <div className="pt-1.5 border-t border-border/60 flex items-center justify-between text-[10px] text-muted-foreground">
-          <span>Đã chọn: {safeSelected.length}/{values.length}</span>
-          <button
-            type="button"
-            onClick={() => onChange([])}
-            className="text-destructive hover:underline cursor-pointer font-semibold"
-          >
-            Xóa lọc
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function HeaderFilterCell({
-  title,
-  field,
-  sortCol,
-  sortDir,
-  isFiltered,
-  children,
-  className = '',
-  stickyClass = '',
-  align = 'start',
-  width,
-  onResize,
-  onResetWidth,
-  onAutoFit,
-  stickyLeft,
-  isStickyLast = false,
-  onDirectSort,
-}: {
-  title: string;
-  field?: SortField;
-  sortCol?: SortField;
-  sortDir?: SortDirection;
-  isFiltered?: boolean;
-  children?: React.ReactNode;
-  className?: string;
-  stickyClass?: string;
-  align?: 'start' | 'end' | 'center';
-  width?: number;
-  onResize?: (e: React.MouseEvent) => void;
-  onResetWidth?: () => void;
-  onAutoFit?: () => void;
-  stickyLeft?: number;
-  isStickyLast?: boolean;
-  onDirectSort?: (field: SortField) => void;
-}) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const isSorted = Boolean(field && sortCol && sortCol === field);
-  const isSticky = stickyLeft !== undefined || stickyClass.includes('sticky');
-
-  const handleTitleClick = (e: React.MouseEvent) => {
-    if (field && onDirectSort) {
-      e.stopPropagation();
-      onDirectSort(field);
-    }
-  };
-
-  return (
-    <th
-      className={`whitespace-nowrap px-1.5 py-1 font-['Be_Vietnam_Pro',sans-serif] text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground select-none border-b border-slate-200 dark:border-border ${isSticky ? 'sticky top-0 z-50 bg-secondary' : 'relative bg-secondary'
-        } ${stickyClass} ${className} ${isStickyLast
-          ? 'border-r border-slate-200 dark:border-border/80 shadow-[4px_0_10px_-2px_rgba(0,0,0,0.08)] dark:shadow-[4px_0_10px_-2px_rgba(0,0,0,0.25)]'
-          : 'border-r border-slate-200/60 dark:border-border/40'
-        }`}
-      style={{
-        ...(width !== undefined ? { width: `${width}px`, minWidth: `${width}px`, maxWidth: `${width}px` } : {}),
-        ...(stickyLeft !== undefined ? { left: `${stickyLeft}px` } : {}),
-        ...(isSticky ? { position: 'sticky', top: 0, zIndex: 50 } : {}),
-      }}
-    >
-      <div
-        className={`flex items-center gap-1 ${align === 'end' ? 'justify-end' : align === 'center' ? 'justify-center' : 'justify-between'
-          }`}
-      >
-        <button
-          type="button"
-          onClick={handleTitleClick}
-          className="flex items-center gap-1 text-left group/th cursor-pointer hover:text-foreground transition-colors outline-none truncate"
-          title={
-            field
-              ? `Nhấp để sắp xếp: ${isSorted
-                ? sortDir === 'asc'
-                  ? 'Tăng dần → Giảm dần'
-                  : field === 'ngay_gui_QT'
-                    ? 'Giảm dần → Tăng dần'
-                    : 'Giảm dần → Mặc định'
-                : 'A → Z (Tăng dần)'
-              }`
-              : undefined
-          }
-        >
-          <span className="truncate">{title}</span>
-          {field && (
-            <span className="inline-flex items-center">
-              {isSorted ? (
-                sortDir === 'asc' ? (
-                  <ArrowUp size={12} className="text-primary stroke-[3] shrink-0" />
-                ) : (
-                  <ArrowDown size={12} className="text-primary stroke-[3] shrink-0" />
-                )
-              ) : (
-                <ArrowUpDown size={11} className="text-muted-foreground/30 group-hover/th:text-primary group-hover/th:opacity-100 opacity-0 transition-all shrink-0" />
-              )}
-            </span>
-          )}
-        </button>
-
-        {children && (
-          <Popover open={open} onOpenChange={setOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                onClick={(e) => e.stopPropagation()}
-                className={`inline-flex w-5 h-5 shrink-0 items-center justify-center rounded-xs transition-all cursor-pointer touch-manipulation active:scale-95 opacity-40 group-hover/th:opacity-100 hover:opacity-100 ${isFiltered
-                  ? '!opacity-100 bg-primary text-primary-foreground font-black ring-2 ring-primary ring-offset-1 shadow-xs'
-                  : 'text-muted-foreground/70 hover:bg-background/80 hover:text-foreground'
-                  }`}
-                title={t('tracking.table.openFilter', { column: title }) || `Mở bộ lọc ${title}`}
-              >
-                <Filter size={10} className={isFiltered ? 'stroke-[2.5]' : 'stroke-[1.8]'} />
-              </button>
-            </PopoverTrigger>
-            <PopoverContent
-              align={align === 'end' ? 'end' : 'start'}
-              sideOffset={6}
-              className="w-80 max-w-[92vw] p-3 text-xs z-50 font-sans normal-case tracking-normal"
-            >
-              {open && children}
-            </PopoverContent>
-          </Popover>
-        )}
-      </div>
-      {onResize && (
-        <div
-          role="separator"
-          tabIndex={-1}
-          aria-orientation="vertical"
-          onMouseDown={onResize}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            if (onAutoFit) {
-              onAutoFit();
-            } else {
-              onResetWidth?.();
-            }
-          }}
-          className="group/resizer absolute -right-2 top-0 bottom-0 w-4 cursor-col-resize select-none touch-none flex items-center justify-center z-30"
-          title={t('tracking.table.dragColumnTooltip') || 'Kéo sang trái/phải để đổi độ rộng (Nhấp đúp để tự động căn độ rộng vừa nội dung)'}
-        >
-          <div className="w-[1.5px] h-3.5 rounded-full bg-border/80 group-hover/resizer:bg-primary group-hover/resizer:h-full group-hover/resizer:w-[2px] transition-all" />
-        </div>
-      )}
-    </th>
-  );
-}
+import {
+  DistinctValueFilterPopover,
+  HeaderFilterCell,
+} from '@/components/tracking/tracking-filter-popovers';
+import { TrackingToolbar } from '@/components/tracking/tracking-toolbar';
+import { TrackingPaginationBar } from '@/components/tracking/tracking-pagination-bar';
+import { TrackingBatchDock } from '@/components/tracking/tracking-batch-dock';
+import {
+  useTrackingFilters,
+  normalizeVendorQcVerdict,
+  normalizeVendorStatus,
+  VENDOR_STATUS_OPTIONS,
+  VENDOR_QC_VERDICT_OPTIONS,
+} from '@/hooks/use-tracking-filters';
+import { clampActiveRowIndex, useTrackingKeyboard } from '@/hooks/use-tracking-keyboard';
 
 function Tracking() {
   const { filtered: all, role, updateItem, bulkUpdateItems, loading, pullLive } = useDynamo();
@@ -985,6 +316,8 @@ function Tracking() {
 
   // Global Search state across operational columns (Chiến lược 3)
   const [globalSearch, setGlobalSearch] = useState('');
+  const deferredGlobalSearch = useDeferredValue(globalSearch);
+  const outbox = useOutboxStatus();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Pagination states
@@ -1013,6 +346,7 @@ function Tracking() {
   const [detailLot, setDetailLot] = useState<QTItem | null>(null);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
   const [batchPrintOpen, setBatchPrintOpen] = useState(false);
+  const [activeRowIndex, setActiveRowIndex] = useState<number>(-1);
   const [previewFile, setPreviewFile] = useState<{ url: string; title: string; type: 'image' | 'pdf' } | null>(null);
 
   // Table Fullscreen / Zen Focus Mode State (TASK-006)
@@ -1154,350 +488,26 @@ function Tracking() {
     playAudioCue('beep');
   };
 
-  // Distinct values extracted from dataset
-  const allMaterials = useMemo(() => {
-    const set = new Set<string>();
-    all.forEach((i) => {
-      if (i.vat_lieu && i.vat_lieu !== '—') set.add(i.vat_lieu);
-    });
-    return Array.from(set).sort();
-  }, [all]);
-
-  const allVendors = useMemo(() => {
-    const set = new Set<string>();
-    all.forEach((i) => {
-      if (i.cty_QT) set.add(String(i.cty_QT));
-    });
-    return Array.from(set).sort();
-  }, [all]);
-
-  const workshops = useMemo(() => [...new Set(all.map((i) => i.phong_sx))].sort(), [all]);
-  const countriesList = useMemo(() => [...new Set(all.map((i) => i.quoc_gia || 'Vietnam'))].sort(), [all]);
-  const targetItemsList = useMemo(() => [...new Set(all.map((i) => i.doi_tuong_hang || '—'))].sort(), [all]);
-  const sheetStatusesList = useMemo(() => [...new Set(all.map((i) => i.trang_thai || i.TrangThai))].sort(), [all]);
-  const vendorStatusesList = useMemo(() => ['WAIT', 'HEAT', 'DONE'], []);
-  const vendorQcVerdictsList = useMemo(() => ['PASS', 'FAIL', 'PENDING'], []);
-
-  // Single-pass O(N) aggregation: computes all badge counts across 25,638 items in ~3ms
-  const counts = useMemo(() => {
-    const ws: Record<string, number> = {};
-    const mat: Record<string, number> = {};
-    const ven: Record<string, number> = {};
-    const log: Record<string, number> = {};
-    const qc: Record<string, number> = {};
-    const country: Record<string, number> = {};
-    const targetItem: Record<string, number> = {};
-    const sheetStatus: Record<string, number> = {};
-    const vendorQc: Record<string, number> = {};
-    const vendorStatus: Record<string, number> = {};
-
-    for (let i = 0; i < all.length; i++) {
-      const it = all[i];
-      if (!it) continue;
-      ws[it.phong_sx] = (ws[it.phong_sx] || 0) + 1;
-      const v = String(it.cty_QT);
-      ven[v] = (ven[v] || 0) + 1;
-      const m = it.vat_lieu || '—';
-      mat[m] = (mat[m] || 0) + 1;
-      const l = logisticsOf(it);
-      log[l] = (log[l] || 0) + 1;
-      const q = qcOf(it);
-      qc[q] = (qc[q] || 0) + 1;
-
-      const c = it.quoc_gia || 'Vietnam';
-      country[c] = (country[c] || 0) + 1;
-
-      const tg = it.doi_tuong_hang || '—';
-      targetItem[tg] = (targetItem[tg] || 0) + 1;
-
-      const st = it.trang_thai || it.TrangThai;
-      sheetStatus[st] = (sheetStatus[st] || 0) + 1;
-
-      const vqc = it.ncc_ket_qua_qc || 'PENDING';
-      vendorQc[vqc] = (vendorQc[vqc] || 0) + 1;
-
-      const vst = it.ncc_tatus || 'WAIT';
-      vendorStatus[vst] = (vendorStatus[vst] || 0) + 1;
-    }
-    return { ws, mat, ven, log, qc, country, targetItem, sheetStatus, vendorQc, vendorStatus };
-  }, [all]);
-
-  // Comprehensive table filtering and sorting
-  const rows = useMemo(() => {
-    return all
-      .filter((row) => {
-        // 0. Global Search across multiple technical fields (Chiến lược 3)
-        if (globalSearch.trim()) {
-          const q = globalSearch.trim().toLowerCase();
-          const matches =
-            row.ID_Key.toLowerCase().includes(q) ||
-            row.So_DatHang.toLowerCase().includes(q) ||
-            row.ma_hang.toLowerCase().includes(q) ||
-            (row.vat_lieu && row.vat_lieu.toLowerCase().includes(q)) ||
-            (row.do_cung && row.do_cung.toLowerCase().includes(q)) ||
-            String(row.cty_QT).toLowerCase().includes(q) ||
-            row.phong_sx.toLowerCase().includes(q) ||
-            row.TrangThai.toLowerCase().includes(q) ||
-            qcOf(row).toLowerCase().includes(q) ||
-            (row.ghi_chu && row.ghi_chu.toLowerCase().includes(q));
-          if (!matches) return false;
-        }
-
-        // 1. ID_Key
-        if (filters.idKeySearch && !row.ID_Key.toLowerCase().includes(filters.idKeySearch.toLowerCase())) {
-          return false;
-        }
-        // 2. So_DatHang
-        if (filters.orderSearch && !row.So_DatHang.toLowerCase().includes(filters.orderSearch.toLowerCase())) {
-          return false;
-        }
-        // 3. phong_sx
-        if (filters.workshops.length > 0 && !filters.workshops.includes(row.phong_sx as Workshop)) {
-          return false;
-        }
-        // 4. ma_hang
-        if (filters.itemSearch && !row.ma_hang.toLowerCase().includes(filters.itemSearch.toLowerCase())) {
-          return false;
-        }
-        // 5. vat_lieu
-        if (filters.materials.length > 0) {
-          const matches = filters.materials.some((m) => isMaterialEquivalent(row.vat_lieu, m));
-          if (!matches) return false;
-        }
-        // 6. do_cung
-        if (filters.missingHardnessOnly && row.do_cung && row.do_cung !== '—') {
-          return false;
-        }
-        if (filters.hardnessSearch && !row.do_cung.toLowerCase().includes(filters.hardnessSearch.toLowerCase())) {
-          return false;
-        }
-        // 7. so_luong
-        if (filters.qtyMin && row.so_luong < Number(filters.qtyMin)) return false;
-        if (filters.qtyMax && row.so_luong > Number(filters.qtyMax)) return false;
-        // 8. kg_Lot
-        if (filters.kgMin && row.kg_Lot < Number(filters.kgMin)) return false;
-        if (filters.kgMax && row.kg_Lot > Number(filters.kgMax)) return false;
-        // 9. cty_QT
-        if (filters.vendors.length > 0 && !filters.vendors.includes(String(row.cty_QT))) {
-          return false;
-        }
-        // 10. Logistics
-        if (filters.logistics.length > 0 && !filters.logistics.includes(logisticsOf(row))) {
-          return false;
-        }
-        // 11. QC
-        if (filters.qcStates.length > 0 && !filters.qcStates.includes(qcOf(row))) {
-          return false;
-        }
-        // 12. ngay_gui_QT
-        if (filters.sendFrom && row.ngay_gui_QT < filters.sendFrom) return false;
-        if (filters.sendTo && row.ngay_gui_QT > filters.sendTo) return false;
-        // 13. han_tra
-        const due = row.ncc_ngay_tra_qt || row.han_tra || '';
-        if (filters.missingDueOnly && hasValidDue(row)) return false;
-        if (filters.dueFrom && (!due || due < filters.dueFrom)) return false;
-        if (filters.dueTo && (!due || due > filters.dueTo)) return false;
-        // Filter: Ngày tạo
-        if (filters.createdFrom && row.ngay_tao) {
-          const d = parseFlexibleDate(row.ngay_tao);
-          if (d && d < new Date(filters.createdFrom + 'T00:00:00')) return false;
-        }
-        if (filters.createdTo && row.ngay_tao) {
-          const d = parseFlexibleDate(row.ngay_tao);
-          if (d && d > new Date(filters.createdTo + 'T23:59:59')) return false;
-        }
-        // Filter: NƯỚC
-        if (filters.countries && filters.countries.length > 0 && !filters.countries.includes(row.quoc_gia || 'Vietnam')) {
-          return false;
-        }
-        // Filter: Đối tượng hàng
-        if (filters.targetItems && filters.targetItems.length > 0 && !filters.targetItems.includes(row.doi_tuong_hang || '—')) {
-          return false;
-        }
-        if (filters.targetItemSearch && !(row.doi_tuong_hang ?? '').toLowerCase().includes(filters.targetItemSearch.toLowerCase())) {
-          return false;
-        }
-        // Filter: TRẠNG THÁI
-        if (filters.sheetStatuses && filters.sheetStatuses.length > 0 && !filters.sheetStatuses.includes(row.trang_thai || row.TrangThai)) {
-          return false;
-        }
-        if (filters.sheetStatusSearch && !(row.trang_thai ?? '').toLowerCase().includes(filters.sheetStatusSearch.toLowerCase())) {
-          return false;
-        }
-        // Filter: NCC Nghiệm thu QC
-        if (filters.vendorQcVerdicts && filters.vendorQcVerdicts.length > 0 && !filters.vendorQcVerdicts.includes(String(row.ncc_ket_qua_qc ?? 'PENDING'))) {
-          return false;
-        }
-        // Filter: NCC Tiến độ
-        if (filters.vendorStatuses && filters.vendorStatuses.length > 0 && !filters.vendorStatuses.includes(row.ncc_tatus || 'WAIT')) {
-          return false;
-        }
-
-        // 14. ghi_chu
-        if (filters.noteSearch && !(row.ghi_chu ?? '').toLowerCase().includes(filters.noteSearch.toLowerCase())) {
-          return false;
-        }
-        if (filters.hasNoteOnly && !row.ghi_chu) {
-          return false;
-        }
-        // 15. Special focus filters
-        if (filters.overdueOnly && !isOverdue(row)) return false;
-        if (filters.dueSoonOnly && !isDueSoon(row)) return false;
-        if (filters.openOnly && !isOpen(row)) return false;
-        if (filters.stockedOnly && !isDone(row)) return false;
-        if (filters.noQcOnly && (!isDone(row) || qcOf(row) === 'Đạt')) return false;
-        if (filters.syncFailedOnly && !failedIds.has(row.ID_Key)) return false;
-        return true;
-      })
-      .sort((a, b) => {
-        let cmp = 0;
-        switch (sortCol) {
-          case 'ID_Key':
-            cmp = a.ID_Key.localeCompare(b.ID_Key);
-            break;
-          case 'So_DatHang':
-          case 'so_dat_hang':
-            cmp = a.So_DatHang.localeCompare(b.So_DatHang);
-            break;
-          case 'quoc_gia':
-            cmp = (a.quoc_gia ?? 'Vietnam').localeCompare(b.quoc_gia ?? 'Vietnam');
-            break;
-          case 'phong_sx':
-            cmp = a.phong_sx.localeCompare(b.phong_sx);
-            break;
-          case 'ma_hang':
-            cmp = a.ma_hang.localeCompare(b.ma_hang);
-            break;
-          case 'ngay_tao': {
-            const timeA = a.ngay_tao ? parseFlexibleDate(a.ngay_tao)?.getTime() ?? 0 : 0;
-            const timeB = b.ngay_tao ? parseFlexibleDate(b.ngay_tao)?.getTime() ?? 0 : 0;
-            cmp = timeA - timeB;
-            break;
-          }
-          case 'nguoi_tao':
-            cmp = (a.nguoi_tao ?? 0) - (b.nguoi_tao ?? 0);
-            break;
-          case 'doi_tuong_hang':
-            cmp = (a.doi_tuong_hang ?? '').localeCompare(b.doi_tuong_hang ?? '');
-            break;
-          case 'id_ma_hang':
-            cmp = (a.id_ma_hang ?? '').localeCompare(b.id_ma_hang ?? '');
-            break;
-          case 'kich_thuoc_sp':
-            cmp = (a.kich_thuoc_sp ?? '').localeCompare(b.kich_thuoc_sp ?? '');
-            break;
-          case 'vat_lieu':
-            cmp = a.vat_lieu.localeCompare(b.vat_lieu);
-            break;
-          case 'do_cung':
-            cmp = a.do_cung.localeCompare(b.do_cung);
-            break;
-          case 'so_luong':
-            cmp = a.so_luong - b.so_luong;
-            break;
-          case 'kg_lot':
-          case 'kg_Lot':
-            cmp = a.kg_Lot - b.kg_Lot;
-            break;
-          case 'don_vi_tinh':
-            cmp = (a.don_vi_tinh ?? '').localeCompare(b.don_vi_tinh ?? '');
-            break;
-          case 'so_luong_tinh':
-            cmp = (a.so_luong_tinh ?? 0) - (b.so_luong_tinh ?? 0);
-            break;
-          case 'don_gia':
-            cmp = (a.don_gia ?? 0) - (b.don_gia ?? 0);
-            break;
-          case 'thanh_tien':
-            cmp = (a.thanh_tien ?? 0) - (b.thanh_tien ?? 0);
-            break;
-          case 'cty_qt':
-          case 'cty_QT':
-            cmp = String(a.cty_QT).localeCompare(String(b.cty_QT));
-            break;
-          case 'trang_thai':
-            cmp = (a.trang_thai ?? '').localeCompare(b.trang_thai ?? '');
-            break;
-          case 'TrangThai':
-            cmp = a.TrangThai.localeCompare(b.TrangThai);
-            break;
-          case 'ten_file_dat_hang':
-            cmp = (a.ten_file_dat_hang ?? '').localeCompare(b.ten_file_dat_hang ?? '');
-            break;
-          case 'ghi_chu_khi_gui':
-            cmp = (a.ghi_chu_khi_gui ?? a.ghi_chu ?? '').localeCompare(b.ghi_chu_khi_gui ?? b.ghi_chu ?? '');
-            break;
-          case 'qc':
-            cmp = qcOf(a).localeCompare(qcOf(b));
-            break;
-          case 'ncc_ngay_qt': {
-            const timeA = a.ncc_ngay_qt ? parseFlexibleDate(a.ncc_ngay_qt)?.getTime() ?? 0 : 0;
-            const timeB = b.ncc_ngay_qt ? parseFlexibleDate(b.ncc_ngay_qt)?.getTime() ?? 0 : 0;
-            cmp = timeA - timeB;
-            break;
-          }
-          case 'ncc_ngay_tra_qt': {
-            const timeA = a.ncc_ngay_tra_qt ? parseFlexibleDate(a.ncc_ngay_tra_qt)?.getTime() ?? 0 : 0;
-            const timeB = b.ncc_ngay_tra_qt ? parseFlexibleDate(b.ncc_ngay_tra_qt)?.getTime() ?? 0 : 0;
-            cmp = timeA - timeB;
-            break;
-          }
-          case 'ncc_id_lot_qt':
-            cmp = (a.ncc_id_lot_qt ?? '').localeCompare(b.ncc_id_lot_qt ?? '');
-            break;
-          case 'ncc_name_qt':
-            cmp = (a.ncc_name_qt ?? '').localeCompare(b.ncc_name_qt ?? '');
-            break;
-          case 'ncc_giando':
-            cmp = (a.ncc_giando ?? '').localeCompare(b.ncc_giando ?? '');
-            break;
-          case 'ncc_ket_qua_hrc':
-            cmp = (a.ncc_ket_qua_hrc ?? '').localeCompare(b.ncc_ket_qua_hrc ?? '');
-            break;
-          case 'ncc_ket_qua_qc':
-            cmp = (a.ncc_ket_qua_qc ?? '').localeCompare(b.ncc_ket_qua_qc ?? '');
-            break;
-          case 'ncc_don_gia':
-            cmp = (a.ncc_don_gia ?? 0) - (b.ncc_don_gia ?? 0);
-            break;
-          case 'ncc_tatus':
-            cmp = (a.ncc_tatus ?? '').localeCompare(b.ncc_tatus ?? '');
-            break;
-          case 'ncc_thongtinkhac1':
-            cmp = (a.ncc_thongtinkhac1 ?? '').localeCompare(b.ncc_thongtinkhac1 ?? '');
-            break;
-          case 'ncc_thongtinkhac2':
-            cmp = (a.ncc_thongtinkhac2 ?? '').localeCompare(b.ncc_thongtinkhac2 ?? '');
-            break;
-          case 'ncc_file1':
-            cmp = (a.ncc_file1 ?? '').localeCompare(b.ncc_file1 ?? '');
-            break;
-          case 'ghi_chu':
-            cmp = (a.ghi_chu ?? '').localeCompare(b.ghi_chu ?? '');
-            break;
-          case 'han_tra': {
-            const dueA = a.ncc_ngay_tra_qt || a.han_tra || '';
-            const dueB = b.ncc_ngay_tra_qt || b.han_tra || '';
-            const timeA = dueA ? parseFlexibleDate(dueA)?.getTime() ?? 0 : 0;
-            const timeB = dueB ? parseFlexibleDate(dueB)?.getTime() ?? 0 : 0;
-            cmp = timeA - timeB;
-            break;
-          }
-          case 'ngay_gui_QT':
-          default: {
-            const timeA = a.ngay_gui_QT ? parseFlexibleDate(a.ngay_gui_QT)?.getTime() ?? 0 : 0;
-            const timeB = b.ngay_gui_QT ? parseFlexibleDate(b.ngay_gui_QT)?.getTime() ?? 0 : 0;
-            const dueA = a.ncc_ngay_tra_qt || a.han_tra || '';
-            const dueB = b.ncc_ngay_tra_qt || b.han_tra || '';
-            const timeDueA = dueA ? parseFlexibleDate(dueA)?.getTime() ?? 0 : 0;
-            const timeDueB = dueB ? parseFlexibleDate(dueB)?.getTime() ?? 0 : 0;
-            cmp = (timeA - timeB) || (timeDueA - timeDueB);
-            break;
-          }
-        }
-        return sortDir === 'asc' ? cmp : -cmp;
-      });
-  }, [all, filters, sortCol, sortDir, failedIds, globalSearch]);
+  // Distinct facet lists, O(N) badge counts, and filtered/sorted rows (Rule 10 aligned)
+  const {
+    allMaterials,
+    allVendors,
+    workshops,
+    countriesList,
+    targetItemsList,
+    sheetStatusesList,
+    vendorStatusesList,
+    vendorQcVerdictsList,
+    counts,
+    rows,
+  } = useTrackingFilters({
+    all,
+    filters,
+    sortCol,
+    sortDir,
+    failedIds,
+    deferredGlobalSearch,
+  });
 
   // Đề xuất 3: Danh sách các bộ lọc đang kích hoạt để tạo thanh pill tóm tắt 1-chạm
   const activeFilters = useMemo(() => {
@@ -2120,28 +1130,9 @@ function Tracking() {
     }
   };
 
-  // Gửi payload ghi ngược hai chiều tới Google Apps Script Webhook (Server tự động xử lý Webhook URL tập trung)
+  // Đưa patch vào Outbox hàng đợi (gom batch 250ms, retry exponential backoff, Optimistic UI <16ms)
   const syncWriteBack = (idKey: string, vendor: string | undefined, patch: Record<string, any>) => {
-    const clientWebhook = (typeof window !== 'undefined' ? window.localStorage.getItem('dynamo-webhook') : '') ?? '';
-    void updateLotProgress({
-      data: {
-        ID_Key: idKey,
-        cty_QT: String(vendor ?? ''),
-        webhook: clientWebhook,
-        updates: patch,
-      },
-    }).then((res) => {
-      if (!res?.ok) {
-        toast.error(`Chưa đồng bộ lên Google Sheets: ${res?.error || 'Lỗi kết nối Webhook'}`, {
-          duration: 6000,
-        });
-      } else if (res && 'warning' in res && (res as any).warning) {
-        toast.warning((res as any).warning, { duration: 6000 });
-      }
-    }).catch((err) => {
-      console.warn('Lỗi gửi Webhook đồng bộ:', err);
-      toast.error('Lỗi mạng khi kết nối Webhook ghi ngược Google Sheets.');
-    });
+    enqueueLotSync(idKey, vendor ? String(vendor) : undefined, patch);
   };
 
   const saveInlineEdit = (
@@ -2332,6 +1323,37 @@ function Tracking() {
     }
   };
 
+  // Clamp active keyboard row index whenever filtered page rows change
+  useEffect(() => {
+    setActiveRowIndex((prev) => (prev < 0 ? prev : clampActiveRowIndex(prev, tableRows.length)));
+  }, [tableRows.length, tablePage]);
+
+  useTrackingKeyboard({
+    enabled: !detailLot && !bulkEditOpen && !batchPrintOpen && !columnConfigOpen && !previewFile && !editingCell,
+    rowCount: tableRows.length,
+    activeIndex: activeRowIndex,
+    onChangeIndex: (next) => {
+      setActiveRowIndex(next);
+      if (next >= 0) {
+        rowVirtualizer.scrollToIndex(next, { align: 'auto' });
+      }
+    },
+    onOpenDetail: (idx) => {
+      const target = tableRows[idx];
+      if (target) setDetailLot(target);
+    },
+    onQuickEdit: (idx) => {
+      const target = tableRows[idx];
+      if (target && canEdit) {
+        startInlineEdit(target.ID_Key, 'ghi_chu_khi_gui', target.ghi_chu_khi_gui || target.ghi_chu || '');
+      }
+    },
+    onToggleSelect: (idx) => {
+      const target = tableRows[idx];
+      if (target) toggleSelectLot(target.ID_Key);
+    },
+  });
+
   const selectedRowsList = useMemo(() => rows.filter((r) => selectedLots.has(r.ID_Key)), [rows, selectedLots]);
 
   const selectedSummary = useMemo(() => {
@@ -2353,220 +1375,31 @@ function Tracking() {
           : 'flex-1 min-h-0 w-full overflow-hidden'
           }`}
       >
-        {/* Unified Operational Action Bar - 1-Tier Compact Industrial Bar Layout */}
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xs border border-border bg-card/90 px-3 py-1.5 shadow-2xs text-xs shrink-0 min-h-[36px]">
-          {/* Cụm Trái: Điều hướng Route, Tìm kiếm Toàn cục, 6 Góc nhìn Cột (luôn có CUSTOM) & Nút Tùy chỉnh cột */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-xs font-black tracking-wider uppercase text-foreground shrink-0">
-              {t('nav.route1Title') || '[1] LUÂN CHUYỂN'}
-            </span>
-
-            {/* 1. Ô Global Search tích hợp phím tắt '/' */}
-            <div className="relative inline-flex items-center">
-              <Search size={13} className="absolute left-2.5 text-muted-foreground/70 pointer-events-none" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={globalSearch}
-                onChange={(e) => {
-                  setGlobalSearch(e.target.value);
-                  setTablePage(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setGlobalSearch('');
-                    searchInputRef.current?.blur();
-                  }
-                }}
-                placeholder={t('tracking.toolbars.searchPlaceholder') || 'Tìm nhanh (nhấn /)...'}
-                className="h-7 w-44 sm:w-56 rounded-xs border border-input bg-card pl-8 pr-9 text-[11px] font-mono text-foreground placeholder:text-muted-foreground/60 shadow-2xs focus:outline-hidden focus:border-primary/80 focus:ring-1 focus:ring-primary/40 transition-all truncate"
-              />
-              {globalSearch ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGlobalSearch('');
-                    setTablePage(0);
-                    searchInputRef.current?.focus();
-                  }}
-                  title={t('tracking.toolbars.clearSearch') || 'Xóa tìm kiếm (Phím tắt: Esc)'}
-                  className="absolute right-2 text-muted-foreground hover:text-foreground cursor-pointer p-0.5 rounded-xs"
-                >
-                  <X size={12} />
-                </button>
-              ) : (
-                <kbd className="hidden sm:inline-block pointer-events-none absolute right-2 text-[9px] font-mono text-muted-foreground/60 border border-border/60 rounded-xs px-1 py-0.2 bg-muted/50">
-                  /
-                </kbd>
-              )}
-            </div>
-
-            {/* 1b. Column View Switcher (5 Tab Preset + Tab CUSTOM luôn cố định) */}
-            <div className="flex rounded-xs border border-border bg-secondary/50 p-0.5 text-xs">
-              {(['ALL', 'DOCS', 'TECH', 'COMM', 'VENDOR_QC', 'CUSTOM'] as ColumnView[]).map((viewKey) => {
-                const spec = COLUMN_VIEW_SPECS[viewKey];
-                const isActive = colView === viewKey;
-                const isCustom = viewKey === 'CUSTOM';
-                const hasCustomConfig = customVisibleCols.length > 0 && typeof window !== 'undefined' && Boolean(window.localStorage.getItem(STORAGE_CUSTOM_COLUMNS_KEY));
-
-                return (
-                  <button
-                    key={viewKey}
-                    type="button"
-                    onClick={() => {
-                      if (isCustom) {
-                        if (!hasCustomConfig || isActive) {
-                          setColumnConfigOpen(true);
-                        } else {
-                          handleSetColView('CUSTOM');
-                        }
-                      } else {
-                        handleSetColView(viewKey);
-                      }
-                    }}
-                    title={
-                      isCustom
-                        ? isActive
-                          ? (t('tracking.views.customActiveTooltip') || 'Góc nhìn tùy chỉnh (Nhấp để mở lại cấu hình ẩn/hiện cột)')
-                          : hasCustomConfig
-                            ? (t('tracking.views.customSwitchTooltip') || 'Chuyển sang góc nhìn tùy chỉnh (Nhấp lần nữa để sửa cột)')
-                            : (t('tracking.views.customEmptyTooltip') || 'Chưa có cấu hình tùy chỉnh — Nhấp để thiết lập ẩn/hiện cột')
-                        : (VIEW_SPEC_KEYS[viewKey] ? (t(VIEW_SPEC_KEYS[viewKey].desc) || spec.description) : spec.description)
-                    }
-                    className={`flex items-center gap-1 rounded-xs px-2 py-0.5 text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${isActive
-                      ? 'bg-card text-foreground shadow-2xs font-bold border border-border/60'
-                      : isCustom && !hasCustomConfig
-                        ? 'text-muted-foreground/50 hover:text-foreground hover:bg-secondary/40'
-                        : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                  >
-                    <span>{VIEW_SPEC_KEYS[viewKey] ? (t(VIEW_SPEC_KEYS[viewKey].shortLabel) || spec.shortLabel) : spec.shortLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Cụm Phải: Thao tác bảng (Khôi phục cỡ cột, Xóa lọc) + Global Actions (Làm mới, Toàn màn hình, Xuất CSV) */}
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            {/* 2. Khôi phục cỡ cột */}
-            <button
-              type="button"
-              onClick={handleResetAllColWidths}
-              className="inline-flex items-center gap-1 rounded-xs border border-border/80 bg-card px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-secondary hover:text-foreground transition-all cursor-pointer shadow-2xs hover:border-primary/40 active:scale-98 touch-manipulation"
-              title={t('tracking.toolbars.resetColWidthsTooltip') || 'Khôi phục kích thước mặc định cho toàn bộ cột'}
-            >
-              <RotateCcw size={11} className="text-primary/80" />
-              <span className="hidden md:inline">{t('tracking.toolbars.resetColWidths') || 'Khôi phục cỡ cột'}</span>
-            </button>
-
-            {/* 4. Nút Xóa tất cả lọc */}
-            {(activeFilters.length > 0 || globalSearch.trim()) && (
-              <button
-                type="button"
-                onClick={resetAllFilters}
-                className="inline-flex items-center gap-1 rounded-xs border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] font-bold text-destructive hover:bg-destructive/20 transition-all cursor-pointer shadow-2xs active:scale-98 touch-manipulation animate-in fade-in"
-                title={t('tracking.actions.clearFilterTooltip') || 'Xóa toàn bộ các bộ lọc trên bảng'}
-              >
-                <Trash2 size={11} />
-                <span>
-                  {t('tracking.actions.clearFilter') || 'Xóa tất cả lọc'}
-                  {activeFilters.length > 0 ? ` (${activeFilters.length})` : ''}
-                </span>
-              </button>
-            )}
-
-            {/* Nút Làm Mới (Shift+R) */}
-            <button
-              type="button"
-              onClick={() => void pullLive(true)}
-              disabled={loading}
-              title={t('tracking.toolbars.refresh') || 'Làm mới dữ liệu từ Google Sheets (Phím tắt: Shift + R)'}
-              aria-label={t('tracking.toolbars.refresh') || 'Làm mới dữ liệu từ Google Sheets'}
-              className="inline-flex items-center gap-1 rounded-xs border border-border/80 bg-card px-2 py-1 text-[11px] font-bold text-foreground hover:bg-secondary transition-all cursor-pointer shadow-2xs hover:border-primary/40 active:scale-98 touch-manipulation disabled:opacity-60"
-            >
-              <RefreshCw size={11} className={loading ? 'animate-spin text-primary' : 'text-primary'} />
-              <span>{loading ? (t('common.loading') || 'Đang tải…') : (t('common.refresh') || 'Làm mới')}</span>
-              <kbd className="hidden lg:inline-block font-mono text-[9px] text-muted-foreground bg-muted/80 px-1 py-0.2 rounded-xs border border-border/50">
-                Shift+R
-              </kbd>
-            </button>
-
-            {/* Nút Phóng to / Thu nhỏ Toàn Màn hình (Alt+F) */}
-            <button
-              type="button"
-              onClick={toggleTableFullscreen}
-              className={`inline-flex items-center gap-1 rounded-xs border px-2 py-1 text-[11px] font-semibold transition-all cursor-pointer shadow-2xs active:scale-98 touch-manipulation ${isTableFullscreen
-                ? 'border-primary bg-primary text-primary-foreground shadow-xs'
-                : 'border-border/80 bg-card text-foreground hover:bg-secondary hover:border-primary/40'
-                }`}
-              title={
-                isTableFullscreen
-                  ? (t('tracking.toolbars.exitFullscreen') || 'Thu nhỏ bảng về kích thước ban đầu (Phím tắt: Alt+F)')
-                  : (t('tracking.toolbars.enterFullscreen') || 'Phóng to bảng toàn màn hình để tập trung điều độ (Phím tắt: Alt+F)')
-              }
-            >
-              {isTableFullscreen ? (
-                <Minimize2 size={11} className={isTableFullscreen ? 'text-primary-foreground' : 'text-primary/90'} />
-              ) : (
-                <Maximize2 size={11} className="text-primary/90" />
-              )}
-              <span>{isTableFullscreen ? (t('tracking.toolbars.minimize') || 'Thu nhỏ') : (t('tracking.toolbars.fullscreen') || 'Toàn màn hình')}</span>
-              <kbd
-                className={`hidden lg:inline-block text-[9px] px-1 py-0.2 rounded font-mono border ${isTableFullscreen
-                  ? 'bg-primary-foreground/20 border-primary-foreground/30 text-primary-foreground'
-                  : 'bg-muted/70 border-border/60 text-muted-foreground'
-                  }`}
-              >
-                Alt+F
-              </kbd>
-            </button>
-
-            {/* Nút Xuất CSV Dropdown đa năng */}
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1 rounded-xs border border-border/80 bg-card px-2 py-1 text-[11px] font-semibold text-foreground hover:bg-secondary transition-all cursor-pointer shadow-2xs hover:border-primary/40 active:scale-98 touch-manipulation"
-                  title={t('tracking.toolbars.exportCsvTooltip') || 'Tùy chọn xuất file CSV'}
-                >
-                  <Download size={11} className="text-primary/90" />
-                  <span>{t('tracking.toolbars.exportCsv') || 'Xuất CSV'}</span>
-                  <ChevronDown size={11} className="text-muted-foreground" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="w-56 p-2.5 font-sans">
-                <div className="space-y-1 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => exportCsv('page')}
-                    className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-xs text-left text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
-                  >
-                    <span>{t('tracking.toolbars.exportCurrentPage') || 'Trang hiện tại'}</span>
-                    <span className="font-mono text-[10px] text-muted-foreground tabular-nums">{tableRows.length} {t('common.units.lots') || 'lô'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => exportCsv('filtered')}
-                    className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-xs text-left text-[11px] font-medium text-foreground hover:bg-secondary cursor-pointer"
-                  >
-                    <span>{t('tracking.toolbars.exportFiltered') || 'Kết quả lọc'}</span>
-                    <span className="font-mono text-[10px] text-muted-foreground tabular-nums">{rows.length} {t('common.units.lots') || 'lô'}</span>
-                  </button>
-                  <div className="h-px bg-border/80 my-1" />
-                  <button
-                    type="button"
-                    onClick={() => exportCsv('all')}
-                    className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-xs text-left text-[11px] font-bold text-primary hover:bg-secondary cursor-pointer"
-                  >
-                    <span>{t('tracking.toolbars.exportAll') || 'Toàn bộ hệ thống'}</span>
-                    <span className="font-mono text-[10px] text-muted-foreground tabular-nums">{all.length} {t('common.units.lots') || 'lô'}</span>
-                  </button>
-                </div>
-              </PopoverContent>
-            </Popover>
-          </div>
-        </div>
+        {/* Unified Operational Action Bar - 1-Tier Compact Industrial Bar */}
+        <TrackingToolbar
+          searchInputRef={searchInputRef}
+          globalSearch={globalSearch}
+          onSearchChange={(val) => {
+            setGlobalSearch(val);
+            setTablePage(0);
+          }}
+          colView={colView}
+          customVisibleColsCount={customVisibleCols.length}
+          onSetColView={handleSetColView}
+          onOpenColumnConfig={() => setColumnConfigOpen(true)}
+          outbox={outbox}
+          onResetAllColWidths={handleResetAllColWidths}
+          activeFilterCount={activeFilters.length}
+          onResetAllFilters={resetAllFilters}
+          loading={loading}
+          onRefresh={() => void pullLive(true)}
+          isTableFullscreen={isTableFullscreen}
+          onToggleFullscreen={toggleTableFullscreen}
+          pageRowCount={tableRows.length}
+          filteredRowCount={rows.length}
+          totalRowCount={all.length}
+          onExportCsv={exportCsv}
+        />
 
         {/* Data Table View (17 columns with Google Sheets Popover Filters in Header Cells) - TASK-004 */}
         <div className="isolate flex-1 min-h-[400px] md:min-h-0 flex flex-col overflow-hidden rounded-xs border border-slate-200 dark:border-border bg-card shadow-2xs">
@@ -3195,6 +2028,11 @@ function Tracking() {
                         selected={filters.vendorQcVerdicts}
                         onChange={(selected) => setFilters((f) => ({ ...f, vendorQcVerdicts: selected }))}
                         counts={counts.vendorQc}
+                        labelMap={{
+                          PASS: t('tracking.grid.qcPass') || 'PASS (Đạt)',
+                          FAIL: t('tracking.grid.qcFail') || 'FAIL (Không đạt)',
+                          UNSET: t('tracking.lotDetail.qcNotInspected') || '— Chưa nghiệm thu —',
+                        }}
                       />
                     </HeaderFilterCell>
                   )}
@@ -3307,16 +2145,18 @@ function Tracking() {
                     const r = tableRows[virtualRow.index];
                     if (!r) return null;
                     const isSelected = selectedLots.has(r.ID_Key);
+                    const isActiveKeyboardRow = activeRowIndex === virtualRow.index;
                     const padY = 'py-1';
 
                     return (
                       <tr
                         key={r.ID_Key}
                         data-index={virtualRow.index}
+                        onClick={() => setActiveRowIndex(virtualRow.index)}
                         className={`group h-[34px] transition-colors border-b border-slate-200 dark:border-slate-800 ${isSelected
                           ? 'bg-primary/10 hover:bg-primary/20'
                           : 'odd:bg-card even:bg-secondary/25 hover:bg-secondary/70'
-                          }`}
+                          } ${isActiveKeyboardRow ? 'ring-1 ring-inset ring-primary/60' : ''}`}
                       >
                         {/* 0. Checkbox */}
                         <td
@@ -4000,7 +2840,7 @@ function Tracking() {
                             {canEdit ? (
                               <div className="relative inline-flex items-center w-full">
                                 <select
-                                  value={r.ncc_ket_qua_qc || ''}
+                                  value={normalizeVendorQcVerdict(r.ncc_ket_qua_qc) === 'UNSET' ? '' : r.ncc_ket_qua_qc}
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     updateSingleCellField(r, 'ncc_ket_qua_qc', val);
@@ -4264,176 +3104,38 @@ function Tracking() {
             </table>
           </div>
 
-          {/* Minimal Pagination Bar (Chiến lược 4) */}
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-t border-border bg-secondary/35 px-3.5 py-2 text-[11px] text-muted-foreground">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="font-mono tabular-nums text-foreground/90 font-medium bg-background/80 px-2.5 py-1 rounded-xs border border-border/60 shadow-2xs">
-                {t('orders.telemetry.viewing') || 'Đang xem'} <b className="text-foreground">{number(rows.length ? tablePage * pageSize + 1 : 0)}</b> –{' '}
-                <b className="text-foreground">{number(Math.min((tablePage + 1) * pageSize, rows.length))}</b> /{' '}
-                <span className="font-bold text-foreground">{number(rows.length)}</span> {t('common.units.lots') || 'lô'}
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-muted-foreground font-medium">Hiển thị:</span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setTablePage(0);
-                  }}
-                  className="rounded-xs border border-input bg-background px-2.5 py-1 text-[11px] text-foreground font-mono focus:outline-hidden focus:ring-1 focus:ring-primary shadow-2xs cursor-pointer"
-                >
-                  {PAGE_SIZES.map((n) => (
-                    <option key={n} value={n}>
-                      {n} dòng
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={tablePage === 0}
-                onClick={() => {
-                  setTablePage((p) => Math.max(0, p - 1));
-                  playAudioCue('beep');
-                }}
-                title={t('common.pagination.prev') || 'Trang trước'}
-                className="inline-flex items-center gap-1 rounded-xs border border-border/80 bg-background px-2.5 py-1 font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed hover:bg-secondary transition-all cursor-pointer shadow-2xs active:scale-98 touch-manipulation"
-              >
-                <ChevronLeft size={13} />
-                <span>{t('common.pagination.prev') || 'Trang trước'}</span>
-                <kbd className="hidden md:inline-block text-[9px] px-1 py-0.2 bg-muted text-muted-foreground rounded border border-border/60 font-mono">
-                  Alt+←
-                </kbd>
-              </button>
-
-              <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs bg-background border border-border/70 font-mono text-[11px] shadow-2xs">
-                <span className="text-muted-foreground font-sans">{t('common.pagination.page') || 'Trang'}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={Math.max(1, totalPages)}
-                  value={jumpPageInput}
-                  onChange={(e) => setJumpPageInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleJumpPage();
-                  }}
-                  onBlur={handleJumpPage}
-                  className="w-12 h-6 px-1 text-center font-bold font-mono text-xs rounded-xs border border-border bg-card text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                  aria-label={t('common.pagination.page') || 'Nhập số trang'}
-                />
-                <span className="text-muted-foreground/60">/</span>
-                <span className="font-semibold text-muted-foreground">{number(totalPages)}</span>
-              </span>
-
-              <button
-                type="button"
-                disabled={tablePage + 1 >= totalPages}
-                onClick={() => {
-                  setTablePage((p) => Math.min(totalPages - 1, p + 1));
-                  playAudioCue('beep');
-                }}
-                title={t('common.pagination.next') || 'Trang sau'}
-                className="inline-flex items-center gap-1 rounded-xs border border-border/80 bg-background px-2.5 py-1 font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed hover:bg-secondary transition-all cursor-pointer shadow-2xs active:scale-98 touch-manipulation"
-              >
-                <span>{t('common.pagination.next') || 'Trang sau'}</span>
-                <ChevronRight size={13} />
-                <kbd className="hidden md:inline-block text-[9px] px-1 py-0.2 bg-muted text-muted-foreground rounded border border-border/60 font-mono">
-                  Alt+→
-                </kbd>
-              </button>
-            </div>
-          </div>
+          {/* Minimal Pagination Bar - Zero-Gap shrink-0 bottom anchor */}
+          <TrackingPaginationBar
+            totalFilteredRows={rows.length}
+            tablePage={tablePage}
+            pageSize={pageSize}
+            totalPages={totalPages}
+            jumpPageInput={jumpPageInput}
+            onChangePageSize={(size) => {
+              setPageSize(size);
+              setTablePage(0);
+            }}
+            onChangePage={setTablePage}
+            onChangeJumpInput={setJumpPageInput}
+            onJumpPage={handleJumpPage}
+          />
         </div>
       </div>
 
-      {/* Proposal 2 & 5: Floating Bulk Action Bar - Monozukuri Control Dock (TASK-008) */}
-      {selectedLots.size > 0 && (
-        <aside
-          aria-label={t('tracking.batch.title') || 'Thao tác hàng loạt'}
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-45 flex flex-wrap items-center gap-2.5 rounded-xs border border-border/80 bg-card/98 px-4 py-2 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-bottom-4 text-xs max-w-[calc(100vw-1.5rem)]"
-        >
-          {/* Segment 1: Selected Count & Telemetry */}
-          <div className="flex items-center gap-2.5 pr-3 border-r border-border/80">
-            <span className="flex h-6 w-6 items-center justify-center rounded-xs bg-primary text-[11px] font-mono font-black text-primary-foreground shadow-2xs">
-              {selectedLots.size}
-            </span>
-            <div className="flex flex-col">
-              <span className="text-xs font-bold text-foreground leading-tight">
-                {t('tracking.batch.selected', { count: selectedLots.size }) || `${selectedLots.size} lô được chọn`}
-              </span>
-              <span className="text-[10px] font-mono text-muted-foreground leading-tight">
-                {number(selectedSummary.qty)} {t('common.units.items') || 'chi tiết'} • {number(Math.round(selectedSummary.kg * 10) / 10)} kg
-              </span>
-            </div>
-          </div>
-
-          {/* Segment 2: Production Actions */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setBulkEditOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xs bg-primary px-3 py-1.5 text-xs font-bold text-primary-foreground hover:bg-primary/90 transition-all cursor-pointer shadow-xs active:scale-98"
-            >
-              <PenLine size={13} />
-              <span>{t('tracking.batch.title') || 'Sửa hàng loạt'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setBatchPrintOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xs border border-border/80 bg-secondary/80 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary hover:border-border transition-all cursor-pointer shadow-2xs active:scale-98"
-            >
-              <Printer size={13} className="text-primary/80" />
-              <span>{t('tracking.batch.printTickets') || 'In phiếu A4'} ({selectedLots.size})</span>
-            </button>
-          </div>
-
-          <div className="h-4 w-px bg-border/80 hidden sm:block" />
-
-          {/* Segment 3: Data & Export Operations */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => exportCsv(true)}
-              className="inline-flex items-center gap-1.5 rounded-xs border border-border/80 bg-secondary/80 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary hover:border-border transition-all cursor-pointer shadow-2xs active:scale-98"
-            >
-              <Download size={13} className="text-primary/80" />
-              <span>{t('common.exportCsv') || 'Xuất CSV'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={copySelectedIds}
-              className="inline-flex items-center gap-1.5 rounded-xs border border-border/80 bg-secondary/80 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary hover:border-border transition-all cursor-pointer shadow-2xs active:scale-98"
-            >
-              <Copy size={13} className="text-muted-foreground" />
-              <span>{t('common.copy') || 'Copy mã'}</span>
-            </button>
-          </div>
-
-          <div className="h-4 w-px bg-border/80" />
-
-          {/* Segment 4: Clear Selection CTA with Esc Badge */}
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedLots(new Set());
-              playAudioCue('pop');
-            }}
-            className="inline-flex items-center gap-1 rounded-xs px-2 py-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors cursor-pointer"
-            title={t('tracking.batch.deselectAll') || 'Bỏ chọn toàn bộ (Phím tắt: Esc)'}
-          >
-            <X size={15} />
-            <kbd className="hidden md:inline-block text-[9px] px-1 py-0.2 bg-muted text-muted-foreground rounded border border-border/60 font-mono">
-              Esc
-            </kbd>
-          </button>
-        </aside>
-      )}
+      {/* Proposal 2 & 5: Floating Bulk Action Bar - Monozukuri Control Dock */}
+      <TrackingBatchDock
+        selectedCount={selectedLots.size}
+        selectedQty={selectedSummary.qty}
+        selectedKg={selectedSummary.kg}
+        onBulkEdit={() => setBulkEditOpen(true)}
+        onBatchPrint={() => setBatchPrintOpen(true)}
+        onExportSelected={() => exportCsv(true)}
+        onCopyIds={copySelectedIds}
+        onClearSelection={() => {
+          setSelectedLots(new Set());
+          playAudioCue('pop');
+        }}
+      />
 
       {/* Proposal 2: Smart Bulk Edit Modal */}
       {bulkEditOpen && (
@@ -4443,12 +3145,18 @@ function Tracking() {
           role={role}
           onClose={() => setBulkEditOpen(false)}
           onApply={(patchMap) => {
+            const batchEntries: Array<{ idKey: string; vendor?: string; patch: Record<string, any> }> = [];
             patchMap.forEach((patch, id) => {
               updateItem(id, patch);
               const matchedItem = selectedRowsList.find((r) => r.ID_Key === id);
-              syncWriteBack(id, matchedItem?.cty_QT, patch);
+              batchEntries.push({
+                idKey: id,
+                vendor: matchedItem?.cty_QT ? String(matchedItem.cty_QT) : undefined,
+                patch,
+              });
             });
-            toast.success(`Đã cập nhật hàng loạt cho ${patchMap.size} lô hàng!`);
+            enqueueBatchSync(batchEntries);
+            toast.success(`Đã cập nhật cục bộ ${patchMap.size} lô — đang đồng bộ hàng loạt lên Google Sheet`);
             playAudioCue('success');
             setBulkEditOpen(false);
             setSelectedLots(new Set());

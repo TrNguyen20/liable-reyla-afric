@@ -165,6 +165,64 @@ export const testWebhookConnection = createServerFn({ method: "POST" })
     }
   });
 
+// Helper:Resolve target GAS Webhook URL and execute JSON POST
+async function postToCentralWebhook(
+  webhookOverride: string | undefined,
+  payload: Record<string, unknown>,
+): Promise<
+  | { ok: true; json: Record<string, any> | null; latency: number }
+  | { ok: false; error: string; latency?: number }
+> {
+  let targetWebhook = (webhookOverride ?? "").trim();
+  if (!targetWebhook) {
+    const { getCentralWebhookUrl } = await import("./config.server");
+    targetWebhook = await getCentralWebhookUrl();
+  }
+  if (!targetWebhook) {
+    return {
+      ok: false,
+      error: "Chưa cấu hình Webhook Google Sheets. Vui lòng kiểm tra lại cấu hình hệ thống.",
+    };
+  }
+
+  const t0 = performance.now();
+  try {
+    const res = await fetch(targetWebhook, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload),
+      redirect: "follow",
+    });
+    const latency = Math.round(performance.now() - t0);
+    if (!res.ok) {
+      return { ok: false, error: `Google Apps Script trả về HTTP ${res.status}`, latency };
+    }
+    const text = await res.text();
+    if (text.includes("<!DOCTYPE") || text.includes("<html") || text.includes("accounts.google.com")) {
+      return {
+        ok: false,
+        error: "Google Apps Script bị chặn quyền (Cần chọn 'Who has access: Anyone' khi Deploy Web App)",
+        latency,
+      };
+    }
+    try {
+      const json = JSON.parse(text) as Record<string, any>;
+      if (json && json["ok"] === false) {
+        return {
+          ok: false,
+          error: String(json["error"] || json["message"] || "Google Apps Script từ chối yêu cầu"),
+          latency,
+        };
+      }
+      return { ok: true, json, latency };
+    } catch {
+      return { ok: true, json: null, latency };
+    }
+  } catch (err: any) {
+    return { ok: false, error: `Không thể kết nối Webhook Apps Script: ${err?.message || String(err)}` };
+  }
+}
+
 // Ghi ngược tiến độ lô hàng. Tự động cập nhật Server Live Store trong 1ms và gửi Webhook sang Google Sheets
 export const updateLotProgress = createServerFn({ method: "POST" })
   .validator((data: {
@@ -178,90 +236,143 @@ export const updateLotProgress = createServerFn({ method: "POST" })
     const s = await readSession();
     if (!s) return { ok: false as const, error: "Phiên đăng nhập đã hết hạn" };
     const role = s.role;
-    
-    // Phân quyền mở: Mọi vai trò đã xác thực phiên (Admin, Leader, Viewer, Vendor) đều được cập nhật tiến độ
+
     if (!data.ID_Key) return { ok: false as const, error: "Thiếu ID_Key" };
 
-    // 1. Cập nhật NGAY LẬP TỨC vào bộ nhớ Server Live Store để mọi desktop khác đều nhận được trong < 1s!
+    // 1. Cập nhật NGAY LẬP TỨC vào bộ nhớ Server Live Store
     const { patchServerDataset, setServerDatasetVersion } = await import("./server-dataset");
     const patchResult = patchServerDataset(data.ID_Key, data.updates || {}, role);
 
     // 2. Gửi Webhook lưu trữ dài hạn về Google Sheets
-    let targetWebhook = (data.webhook ?? "").trim();
-    if (!targetWebhook) {
-      const { getCentralWebhookUrl } = await import("./config.server");
-      targetWebhook = await getCentralWebhookUrl();
+    const postRes = await postToCentralWebhook(data.webhook, {
+      action: "updateLot",
+      ID_Key: data.ID_Key,
+      cty_QT: data.cty_QT,
+      updates: data.updates || {},
+      user: role,
+      timestamp: new Date().toISOString(),
+    });
+
+    if (!postRes.ok) {
+      return { ok: false as const, error: postRes.error, version: patchResult.version };
     }
 
-    if (!targetWebhook) {
-      return {
-        ok: false as const,
-        error: "Chưa cấu hình Webhook Google Sheets. Vui lòng kiểm tra lại cấu hình hệ thống.",
-        version: patchResult.version,
-      };
-    }
-
-    try {
-      const payload = {
-        action: "updateLot",
-        ID_Key: data.ID_Key,
-        cty_QT: data.cty_QT,
-        updates: data.updates || {},
-        user: role,
+    const json = postRes.json;
+    if (json && typeof json["version"] === "number") {
+      setServerDatasetVersion(json["version"], {
+        id: data.ID_Key,
+        patch: data.updates || {},
+        version: json["version"],
         timestamp: new Date().toISOString(),
-      };
-      const res = await fetch(targetWebhook, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(payload),
-        redirect: "follow",
+        user: role,
       });
-      if (!res.ok) {
-        return {
-          ok: false as const,
-          error: `Google Apps Script trả về HTTP ${res.status}`,
-          version: patchResult.version,
-        };
-      }
-      const text = await res.text();
-      if (text.includes("<!DOCTYPE") || text.includes("<html") || text.includes("accounts.google.com")) {
-        return {
-          ok: false as const,
-          error: "Google Apps Script bị chặn quyền (Cần chọn 'Who has access: Anyone' khi Deploy Web App)",
-          version: patchResult.version,
-        };
-      }
-      try {
-        const json = JSON.parse(text);
-        if (json && json.ok === false) {
-          return {
-            ok: false as const,
-            error: json.error || json.message || "Google Apps Script từ chối cập nhật",
-            version: patchResult.version,
-          };
-        }
-        if (json && typeof json.version === "number") {
-          setServerDatasetVersion(json.version, {
-            id: data.ID_Key,
-            patch: data.updates || {},
-            version: json.version,
-            timestamp: new Date().toISOString(),
-            user: role,
-          });
-          return { ok: true as const, version: json.version, message: json.message };
-        }
-      } catch {
-        // Phản hồi text thông thường status 200 OK
-      }
-    } catch (err: any) {
-      return {
-        ok: false as const,
-        error: `Không thể kết nối Webhook Apps Script: ${err.message}`,
-        version: patchResult.version,
-      };
+      return { ok: true as const, version: json["version"], message: json["message"] as string | undefined };
     }
 
     return { ok: true as const, version: patchResult.version };
+  });
+
+// Cập nhật hàng loạt tối đa 100 lô trong 1 request duy nhất tới GAS batchUpdateLots
+export const batchUpdateLotsProgress = createServerFn({ method: "POST" })
+  .validator((data: {
+    items: Array<{ ID_Key: string; cty_QT?: string; updates: Record<string, any> }>;
+    webhook?: string;
+  }) => data)
+  .handler(async ({ data }) => {
+    const { readSession } = await import("./session.server");
+    const s = await readSession();
+    if (!s) return { ok: false as const, error: "Phiên đăng nhập đã hết hạn" };
+    const role = s.role;
+
+    const cleanItems = (data.items || []).filter((it) => it && it.ID_Key && it.updates && Object.keys(it.updates).length > 0);
+    if (cleanItems.length === 0) {
+      return { ok: false as const, error: "Danh sách cập nhật rỗng" };
+    }
+
+    const { patchServerDatasetBatch, setServerDatasetVersion } = await import("./server-dataset");
+    const batchEntries = cleanItems.map((it) => ({ idKey: it.ID_Key, patch: it.updates }));
+    const patchRes = patchServerDatasetBatch(batchEntries, role);
+
+    const ts = new Date().toISOString();
+    const postRes = await postToCentralWebhook(data.webhook, {
+      action: "batchUpdateLots",
+      items: cleanItems,
+      user: role,
+      timestamp: ts,
+    });
+
+    if (!postRes.ok) {
+      return { ok: false as const, error: postRes.error, version: patchRes.version };
+    }
+
+    const json = postRes.json;
+    const remoteVer = json && typeof json["version"] === "number" ? (json["version"] as number) : patchRes.version;
+    if (json && typeof json["version"] === "number") {
+      for (const it of cleanItems) {
+        setServerDatasetVersion(remoteVer, {
+          id: it.ID_Key,
+          patch: it.updates,
+          version: remoteVer,
+          timestamp: ts,
+          user: role,
+        });
+      }
+    }
+
+    return {
+      ok: true as const,
+      version: remoteVer,
+      updated: (json?.["updated"] as number | undefined) ?? cleanItems.length,
+      elapsedMs: (json?.["elapsedMs"] as number | undefined) ?? postRes.latency,
+    };
+  });
+
+// Tải tệp đính kèm mới lên Google Drive thông qua Code.gs DriveApp và trả về URL Drive ngắn
+export const uploadAttachmentToDrive = createServerFn({ method: "POST" })
+  .validator((data: {
+    fileName: string;
+    mimeType: string;
+    base64Data: string;
+    idKey?: string;
+    webhook?: string;
+  }) => data)
+  .handler(async ({ data }) => {
+    const { readSession } = await import("./session.server");
+    const s = await readSession();
+    if (!s) return { ok: false as const, error: "Phiên đăng nhập đã hết hạn" };
+
+    if (!data.base64Data || data.base64Data.length > 4_300_000) {
+      return {
+        ok: false as const,
+        error: "Tệp vượt quá giới hạn 3 MB cho phép tải qua Server Function.",
+      };
+    }
+
+    const postRes = await postToCentralWebhook(data.webhook, {
+      action: "uploadAttachment",
+      fileName: data.fileName,
+      mimeType: data.mimeType || "application/octet-stream",
+      base64Data: data.base64Data,
+      idKey: data.idKey || "",
+      user: s.role,
+      timestamp: new Date().toISOString(),
+    });
+
+    if (!postRes.ok) {
+      return { ok: false as const, error: postRes.error };
+    }
+
+    const json = postRes.json;
+    if (!json || !json["url"]) {
+      return { ok: false as const, error: "Apps Script chưa hỗ trợ action uploadAttachment hoặc không trả về URL Drive." };
+    }
+
+    return {
+      ok: true as const,
+      url: String(json["url"]),
+      fileId: String(json["fileId"] || ""),
+      name: String(json["name"] || data.fileName),
+    };
   });
 
 // Kiểm tra phiên bản dữ liệu máy chủ (tải lượng cực nhẹ ~20 bytes)

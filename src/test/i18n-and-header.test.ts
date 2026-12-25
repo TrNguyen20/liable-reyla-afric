@@ -29,7 +29,9 @@ describe('DYNAMO MES: Header v2.3 & Trilingual i18n Architecture Tests', () => {
   });
 
   it('TC-HDR-02: Đồng bộ tên route [1] LUÂN CHUYỂN và [4] ĐỒNG BỘ trên toàn hệ thống', () => {
-    const trackingSrc = fs.readFileSync(trackingPath, 'utf-8');
+    const trackingToolbarPath = path.join(rootDir, 'src/components/tracking/tracking-toolbar.tsx');
+    const trackingSrc =
+      fs.readFileSync(trackingPath, 'utf-8') + '\n' + fs.readFileSync(trackingToolbarPath, 'utf-8');
     expect(trackingSrc).toContain('[1] LUÂN CHUYỂN');
     expect(trackingSrc).not.toContain('[1] LUÂN CHUYỂN QT');
 

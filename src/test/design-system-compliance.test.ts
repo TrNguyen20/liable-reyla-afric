@@ -123,7 +123,9 @@ describe('DYNAMO QT-MES: Graphite Wireframe Design System Compliance Tests', () 
   });
 
   it('TC-DS-07: Chuẩn hóa phân bổ kích thước cột Fluid-Fixed Hybrid bảng /tracking', () => {
-    const trackingSrc = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const columnSpecsPath = path.join(rootDir, 'src/components/tracking/column-specs.ts');
+    const trackingSrc =
+      fs.readFileSync(trackingTsxPath, 'utf-8') + '\n' + fs.readFileSync(columnSpecsPath, 'utf-8');
     // Kiểm tra tỷ lệ kích thước mặc định tối ưu
     expect(trackingSrc).toContain('checkbox: 40');
     expect(trackingSrc).toContain('ID_Key: 130');
@@ -175,7 +177,9 @@ describe('DYNAMO QT-MES: Graphite Wireframe Design System Compliance Tests', () 
   });
 
   it('TC-DS-10: Cơ chế chuyển đổi sắp xếp tuần tự liên tục cột Ngày gửi (ngay_gui_QT)', () => {
-    const trackingSrc = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const filterPopoversPath = path.join(rootDir, 'src/components/tracking/tracking-filter-popovers.tsx');
+    const trackingSrc =
+      fs.readFileSync(trackingTsxPath, 'utf-8') + '\n' + fs.readFileSync(filterPopoversPath, 'utf-8');
 
     // 1. Kiểm tra mã nguồn tracking.tsx có nhánh xử lý đặc biệt cho ngay_gui_QT
     expect(trackingSrc).toContain("field === 'ngay_gui_QT' ? 'desc' : 'asc'");

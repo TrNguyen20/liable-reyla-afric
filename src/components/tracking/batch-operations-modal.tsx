@@ -20,6 +20,16 @@ import { useTranslation } from '@/i18n';
 import { toast } from 'sonner';
 import { playAudioCue } from '@/lib/audio-cues';
 import { roleBadge, roleLabel, canViewPricing, type Role } from '@/lib/dynamo-auth';
+import { HeatTreatmentCycle } from '@/components/technical-charts/heat-treatment-cycle/heat-treatment-cycle';
+import {
+  HEAT_CYCLE_PRESETS,
+  isPresetRecommended,
+} from '@/components/technical-charts/heat-treatment-cycle/heat-cycle-modal';
+import {
+  HeatStepParam,
+  parseHeatCycleShorthand,
+  formatHeatCycleShorthand,
+} from '@/components/technical-charts/heat-treatment-cycle/heat-cycle-types';
 import {
   AttachmentItem,
   detectCloudSource,
@@ -31,174 +41,31 @@ import {
   parseAttachments,
 } from './attachment-field';
 import type { QTItem, Status, Vendor } from '@/lib/dynamo-data';
+import { uploadAttachmentToDrive } from '@/lib/auth.functions';
 
-export type BatchCategory = 'all' | 'technical' | 'commercial' | 'vendor_qc' | 'documents';
+import {
+  BATCH_FIELDS_CONFIG,
+  DOC_FIELD_MAPPING,
+  MASTER_IMMUTABLE_KEYS,
+  isFieldEditableByRole,
+  calculateFieldDistribution,
+  computeLotDiff,
+  type BatchCategory,
+  type BatchFieldDefinition,
+  type LotDiffItem,
+} from '@/components/tracking/batch-ops/batch-ops-helpers';
 
-export interface BatchFieldDefinition {
-  key: keyof QTItem | string;
-  label: string;
-  category: 'technical' | 'commercial' | 'vendor_qc' | 'documents';
-  type: 'text' | 'number' | 'date' | 'select' | 'attachment';
-  options?: string[];
-  isMaster?: boolean;
-  requiresAdmin?: boolean;
-  requiresPricing?: boolean;
-  docField?: 'ncc_file1' | 'ncc_giando' | 'ncc_thongtinkhac1' | 'ncc_thongtinkhac2';
-}
-
-export const BATCH_FIELDS_CONFIG: BatchFieldDefinition[] = [
-  // 1. Kỹ thuật & Nội bộ
-  { key: 'phong_sx', label: 'Phân xưởng', category: 'technical', type: 'text', isMaster: true },
-  { key: 'doi_tuong_hang', label: 'Đối tượng hàng', category: 'technical', type: 'text', isMaster: true },
-  { key: 'id_ma_hang', label: 'Mã phôi / Bản vẽ', category: 'technical', type: 'text', isMaster: true },
-  { key: 'so_luong', label: 'Số lượng chi tiết', category: 'technical', type: 'number' },
-  { key: 'vat_lieu', label: 'Mác thép / Vật liệu', category: 'technical', type: 'text' },
-  { key: 'do_cung', label: 'Độ cứng yêu cầu', category: 'technical', type: 'text' },
-  { key: 'kich_thuoc_sp', label: 'Quy cách kích thước', category: 'technical', type: 'text' },
-  { key: 'kg_Lot', label: 'Khối lượng lô (kg)', category: 'technical', type: 'number' },
-  { key: 'don_vi_tinh', label: 'Đơn vị tính', category: 'technical', type: 'text' },
-
-  // 2. Thương mại & Logistics
-  { key: 'TrangThai', label: 'Trạng thái Logistics', category: 'commercial', type: 'select', options: ['Chờ xuất xưởng', 'Đang tại Vendor', 'Đã nhập kho'] },
-  { key: 'cty_QT', label: 'Đối tác gia công', category: 'commercial', type: 'select', options: ['YAMAICHI', 'PROVISION'], requiresAdmin: true },
-  { key: 'ngay_gui_QT', label: 'Ngày gửi QT', category: 'commercial', type: 'date' },
-  { key: 'han_tra', label: 'Hạn trả hàng', category: 'commercial', type: 'date' },
-  { key: 'don_gia', label: 'Đơn giá nội bộ', category: 'commercial', type: 'number', requiresPricing: true },
-  { key: 'ty_gia', label: 'Tỷ giá', category: 'commercial', type: 'number', requiresPricing: true },
-  { key: 'so_dat_hang', label: 'Mã đơn đặt hàng', category: 'commercial', type: 'text' },
-  { key: 'ghi_chu', label: 'Ghi chú điều độ', category: 'commercial', type: 'text' },
-
-  // 3. Phản hồi NCC Ghi
-  { key: 'ncc_ngay_qt', label: 'NCC Ngày QT', category: 'vendor_qc', type: 'date' },
-  { key: 'ncc_ngay_tra_qt', label: 'NCC Ngày trả QT', category: 'vendor_qc', type: 'date' },
-  { key: 'ncc_so_lo', label: 'NCC Số lò / Lô QT', category: 'vendor_qc', type: 'text' },
-  { key: 'ncc_ten_qt', label: 'NCC Tên mẻ QT', category: 'vendor_qc', type: 'text' },
-  { key: 'ncc_ket_qua_hrc', label: 'NCC Độ cứng đo', category: 'vendor_qc', type: 'text' },
-  { key: 'ncc_ket_qua_qc', label: 'NCC Nghiệm thu QC', category: 'vendor_qc', type: 'select', options: ['', 'PASS', 'FAIL'] },
-  { key: 'ncc_tatus', label: 'NCC Tiến độ', category: 'vendor_qc', type: 'select', options: ['', 'WAIT', 'HEAT', 'DONE'] },
-  { key: 'ncc_don_gia', label: 'NCC Đơn giá báo', category: 'vendor_qc', type: 'number', requiresPricing: true },
-  { key: 'ncc_thongtinkhac1', label: 'NCC Ghi chú 1 / PO', category: 'vendor_qc', type: 'text' },
-  { key: 'ncc_thongtinkhac2', label: 'NCC Ghi chú 2 / Báo giá', category: 'vendor_qc', type: 'text' },
-
-  // 4. Tài liệu & Chứng chỉ (Upload)
-  { key: 'ncc_file1', label: 'Chứng chỉ QT', category: 'documents', type: 'attachment', docField: 'ncc_file1' },
-  { key: 'ncc_giando', label: 'Giản đồ nhiệt', category: 'documents', type: 'attachment', docField: 'ncc_giando' },
-  { key: 'doc_po', label: 'File PO / Đơn hàng', category: 'documents', type: 'attachment', docField: 'ncc_thongtinkhac1' },
-  { key: 'doc_quote', label: 'Báo giá NCC', category: 'documents', type: 'attachment', docField: 'ncc_thongtinkhac2' },
-];
-
-/** Mapping between batch document chips and actual QTItem columns */
-export const DOC_FIELD_MAPPING: Record<string, { col: string; label: string }> = {
-  ncc_file1: { col: 'ncc_file1', label: 'Chứng chỉ QT' },
-  ncc_giando: { col: 'ncc_giando', label: 'Giản đồ nhiệt' },
-  doc_po: { col: 'ncc_thongtinkhac1', label: 'File PO / Đơn hàng' },
-  doc_quote: { col: 'ncc_thongtinkhac2', label: 'Báo giá NCC' },
+export {
+  BATCH_FIELDS_CONFIG,
+  DOC_FIELD_MAPPING,
+  MASTER_IMMUTABLE_KEYS,
+  isFieldEditableByRole,
+  calculateFieldDistribution,
+  computeLotDiff,
+  type BatchCategory,
+  type BatchFieldDefinition,
+  type LotDiffItem,
 };
-
-/** 6 Absolute Immutable Master Identifiers (Strictly Locked for All Roles) */
-export const MASTER_IMMUTABLE_KEYS = new Set([
-  'ma_hang',
-  'ngay_tao',
-  'quoc_gia',
-  'phong_sx',
-  'doi_tuong_hang',
-  'id_ma_hang',
-]);
-
-/** Evaluates whether a field is editable given user role according to MES RBAC */
-export function isFieldEditableByRole(fieldKey: string, role: Role | string): boolean {
-  if (MASTER_IMMUTABLE_KEYS.has(fieldKey)) {
-    return false;
-  }
-  if (role === 'viewer') {
-    return false;
-  }
-  if (fieldKey === 'cty_QT') {
-    return role === 'admin';
-  }
-  if (fieldKey === 'don_gia' || fieldKey === 'ty_gia' || fieldKey === 'ncc_don_gia') {
-    return role === 'admin' || role === 'leader';
-  }
-  if (typeof role === 'string' && role.startsWith('qt_')) {
-    // Partner roles can only edit vendor response columns (ncc_*)
-    return fieldKey.startsWith('ncc_');
-  }
-  return true;
-}
-
-/** Summarizes distribution of current values across lots for a specific field */
-export function calculateFieldDistribution(items: QTItem[], fieldKey: keyof QTItem): string {
-  if (!items || items.length === 0) return 'Không có lô nào';
-
-  const freq = new Map<string, number>();
-  let emptyCount = 0;
-
-  for (const item of items) {
-    const val = item[fieldKey];
-    if (val === undefined || val === null || String(val).trim() === '') {
-      emptyCount++;
-    } else {
-      const strVal = String(val).trim();
-      freq.set(strVal, (freq.get(strVal) || 0) + 1);
-    }
-  }
-
-  const parts: string[] = [];
-  const sortedEntries = Array.from(freq.entries()).sort((a, b) => b[1] - a[1]);
-
-  // If attachment or long text, summarize count
-  if (fieldKey === 'ncc_file1' || fieldKey === 'ncc_giando') {
-    const hasDataCount = items.length - emptyCount;
-    if (hasDataCount > 0) parts.push(`${hasDataCount} lô có dữ liệu`);
-    if (emptyCount > 0) parts.push(`${emptyCount} lô trống`);
-    return parts.join(', ');
-  }
-
-  for (const [val, count] of sortedEntries.slice(0, 3)) {
-    parts.push(`${val} (${count} lô)`);
-  }
-
-  if (sortedEntries.length > 3) {
-    const remaining = sortedEntries.slice(3).reduce((acc, [, c]) => acc + c, 0);
-    parts.push(`khác (${remaining} lô)`);
-  }
-
-  if (emptyCount > 0) {
-    parts.push(`trống (${emptyCount} lô)`);
-  }
-
-  return parts.join(', ') || 'Chưa có dữ liệu';
-}
-
-export interface LotDiffItem {
-  field: string;
-  label: string;
-  from: string;
-  to: string;
-}
-
-/** Computes live diff between existing lot data and candidate patch */
-export function computeLotDiff(lot: QTItem, patch: Partial<QTItem>): LotDiffItem[] {
-  const diffs: LotDiffItem[] = [];
-  for (const [key, newVal] of Object.entries(patch)) {
-    if (newVal === undefined) continue;
-    const oldVal = (lot as any)[key];
-    const oldStr = oldVal !== undefined && oldVal !== null ? String(oldVal).trim() : '';
-    const newStr = newVal !== null ? String(newVal).trim() : '';
-
-    if (oldStr !== newStr) {
-      const def = BATCH_FIELDS_CONFIG.find((f) => f.key === key);
-      const label = def?.label || key;
-      diffs.push({
-        field: key,
-        label,
-        from: oldStr || '—',
-        to: newStr || '—',
-      });
-    }
-  }
-  return diffs;
-}
 
 export interface BatchOperationsModalProps {
   isOpen: boolean;
@@ -294,12 +161,40 @@ export const BatchOperationsModal: React.FC<BatchOperationsModalProps> = ({
     setSelectedFieldKeys(next);
   };
 
-  // Handle local files drop / input
+  // Handle local files drop / input: prefer Google Drive upload via Code.gs (≤ 3MB), fallback to compact Base64
   const handleProcessFile = async (file: File) => {
+    const MAX_DRIVE_BYTES = 3 * 1024 * 1024;
+    if (file.size > MAX_DRIVE_BYTES) {
+      playAudioCue('beep');
+      toast.error(
+        `Tệp ${file.name} vượt quá 3MB (${(file.size / (1024 * 1024)).toFixed(1)}MB). Vui lòng tải lên Google Drive/OneDrive và dán liên kết.`,
+      );
+      return;
+    }
+
+    const webhook = typeof window !== 'undefined' ? window.localStorage.getItem('dynamo-webhook') ?? '' : '';
+
     if (file.type.startsWith('image/')) {
-      toast.info(t('tracking.attachments.optimizingImage', { name: file.name }) || `Đang nén ảnh ${file.name}...`);
+      toast.info(t('tracking.attachments.uploadingToDrive', { name: file.name }) || `Đang tải ${file.name} lên Google Drive...`);
       try {
-        const compressed = await compressImageFile(file);
+        const driveDataUri = await compressImageFile(file, 2_000_000, 1600);
+        const driveRes = await uploadAttachmentToDrive({
+          data: {
+            fileName: file.name,
+            mimeType: 'image/jpeg',
+            base64Data: driveDataUri,
+            ...(webhook ? { webhook } : {}),
+          },
+        }).catch(() => null);
+
+        if (driveRes && driveRes.ok && driveRes.url) {
+          setStagedFiles((prev) => [...prev, { file, dataUri: driveRes.url!, name: file.name }]);
+          playAudioCue('success');
+          toast.success(t('tracking.attachments.driveUploadSuccess', { name: file.name }) || `Đã tải lên Google Drive: ${file.name}`);
+          return;
+        }
+
+        const compressed = await compressImageFile(file, 46080, 1000);
         setStagedFiles((prev) => [...prev, { file, dataUri: compressed, name: file.name }]);
         playAudioCue('success');
         toast.success(t('tracking.attachments.imageAdded', { name: file.name }) || `Đã thêm ảnh: ${file.name}`);
@@ -309,21 +204,37 @@ export const BatchOperationsModal: React.FC<BatchOperationsModalProps> = ({
       return;
     }
 
-    if (file.size > 51200) {
-      playAudioCue('beep');
-      toast.error(
-        `Tệp ${file.name} vượt quá 50KB. Để bảo vệ dữ liệu Google Sheets, vui lòng tải tệp lên Google Drive/OneDrive và dán liên kết vào ô bên dưới.`
-      );
-      return;
-    }
-
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setStagedFiles((prev) => [...prev, { file, dataUri: reader.result as string, name: file.name }]);
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const rawDataUri = reader.result;
+      const driveRes = await uploadAttachmentToDrive({
+        data: {
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          base64Data: rawDataUri,
+          ...(webhook ? { webhook } : {}),
+        },
+      }).catch(() => null);
+
+      if (driveRes && driveRes.ok && driveRes.url) {
+        setStagedFiles((prev) => [...prev, { file, dataUri: driveRes.url!, name: file.name }]);
         playAudioCue('success');
-        toast.success(t('tracking.attachments.fileAdded', { name: file.name }) || `Đã thêm tệp: ${file.name}`);
+        toast.success(t('tracking.attachments.driveUploadSuccess', { name: file.name }) || `Đã tải lên Google Drive: ${file.name}`);
+        return;
       }
+
+      if (file.size > 51200) {
+        playAudioCue('beep');
+        toast.error(
+          `Tệp ${file.name} vượt quá 50KB. Để bảo vệ dữ liệu Google Sheets, vui lòng tải tệp lên Google Drive/OneDrive và dán liên kết vào ô bên dưới.`,
+        );
+        return;
+      }
+
+      setStagedFiles((prev) => [...prev, { file, dataUri: rawDataUri, name: file.name }]);
+      playAudioCue('success');
+      toast.success(t('tracking.attachments.fileAdded', { name: file.name }) || `Đã thêm tệp: ${file.name}`);
     };
     reader.readAsDataURL(file);
   };
@@ -414,7 +325,6 @@ export const BatchOperationsModal: React.FC<BatchOperationsModalProps> = ({
 
       // 2. Document upload fields
       const isDocTabActive = selectedFieldKeys.has('ncc_file1') ||
-        selectedFieldKeys.has('ncc_giando') ||
         selectedFieldKeys.has('doc_po') ||
         selectedFieldKeys.has('doc_quote') ||
         activeTab === 'documents';
@@ -699,7 +609,6 @@ export const BatchOperationsModal: React.FC<BatchOperationsModalProps> = ({
               {/* Special: Batch Document Upload Card */}
               {(activeTab === 'documents' ||
                 selectedFieldKeys.has('ncc_file1') ||
-                selectedFieldKeys.has('ncc_giando') ||
                 selectedFieldKeys.has('doc_po') ||
                 selectedFieldKeys.has('doc_quote')) && (
                   <div className="border border-slate-900 dark:border-slate-700 rounded-xl p-3.5 bg-white dark:bg-card shadow-sm space-y-3">
@@ -714,7 +623,6 @@ export const BatchOperationsModal: React.FC<BatchOperationsModalProps> = ({
                         onClick={() => {
                           const next = new Set(selectedFieldKeys);
                           next.delete('ncc_file1');
-                          next.delete('ncc_giando');
                           next.delete('doc_po');
                           next.delete('doc_quote');
                           setSelectedFieldKeys(next);
@@ -1017,7 +925,7 @@ export const BatchOperationsModal: React.FC<BatchOperationsModalProps> = ({
 
               {/* Standard Dynamic Editors */}
               {Array.from(selectedFieldKeys)
-                .filter(k => k !== 'ncc_file1' && k !== 'ncc_giando' && k !== 'doc_po' && k !== 'doc_quote')
+                .filter(k => k !== 'ncc_file1' && k !== 'doc_po' && k !== 'doc_quote')
                 .map((key) => {
                   const def = BATCH_FIELDS_CONFIG.find((f) => f.key === key);
                   if (!def) return null;
@@ -1047,7 +955,140 @@ export const BatchOperationsModal: React.FC<BatchOperationsModalProps> = ({
                         </div>
                       </div>
 
-                      {def.type === 'select' ? (
+                      {def.type === 'heat_cycle' ? (() => {
+                        const heatSteps: HeatStepParam[] = fieldValues[key]
+                          ? parseHeatCycleShorthand(fieldValues[key])
+                          : [
+                              { stage: 'Q', temp: undefined, time: undefined },
+                              { stage: 'T1', temp: undefined, time: undefined },
+                              { stage: 'T2', temp: undefined, time: undefined },
+                              { stage: 'T3', temp: undefined, time: undefined },
+                            ];
+                        const updateHeatStep = (stage: 'Q' | 'T1' | 'T2' | 'T3', field: 'temp' | 'time', valStr: string) => {
+                          const numeric = valStr.trim() === '' ? undefined : parseFloat(valStr);
+                          const nextSteps = heatSteps.map((s) => (s.stage === stage ? { ...s, [field]: numeric } : s));
+                          setFieldValues((prev) => ({ ...prev, [key]: formatHeatCycleShorthand(nextSteps) }));
+                        };
+                        const refMaterial = items[0]?.vat_lieu;
+                        const refHardness = items[0]?.do_cung;
+                        return (
+                          <div className="space-y-2.5 pt-1">
+                            {/* Live Preview SVG */}
+                            <div className="rounded-xl border border-slate-900 bg-slate-50/70 p-2.5">
+                              <div className="flex items-center justify-between mb-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="w-2 h-2 rounded-full bg-slate-900 animate-pulse" />
+                                  <span className="text-[11px] font-black uppercase tracking-wider text-slate-900 font-mono">
+                                    {t('tracking.heatCycleModal.livePreviewTitle') || 'BIỂU ĐỒ LIVE PREVIEW (ĐỘ CAO CO GIÃN ĐỘNG)'}
+                                  </span>
+                                </div>
+                                <span className="text-[10px] text-slate-500">
+                                  {t('tracking.heatCycleModal.livePreviewSubtitle') || 'Tự động co giãn theo nhiệt độ (°C) và thời gian (H)'}
+                                </span>
+                              </div>
+                              <div className="flex justify-center bg-white p-2 rounded-lg border border-slate-200 overflow-x-auto">
+                                <HeatTreatmentCycle steps={heatSteps} width="100%" height={125} showFrame={true} />
+                              </div>
+                            </div>
+
+                            {/* 4 Stage Inputs */}
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              {heatSteps.map((stg) => {
+                                const isFilled = stg.temp !== undefined || stg.time !== undefined;
+                                return (
+                                  <div
+                                    key={stg.stage}
+                                    className={`p-2 rounded-lg border bg-white space-y-1.5 transition ${isFilled ? 'border-slate-800 shadow-2xs' : 'border-slate-200'}`}
+                                  >
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-[11px] font-bold font-mono text-slate-900">
+                                        [{stg.stage}] {stg.stage === 'Q' ? (t('tracking.heatCycleModal.stageQuench') || 'Tôi') : (t('tracking.heatCycleModal.stageTemper') || 'Ram')}
+                                      </span>
+                                      {stg.stage === 'T3' && (
+                                        <span className="text-[9px] text-slate-400 italic">{t('tracking.heatCycleModal.stageOptional') || 'Tùy chọn'}</span>
+                                      )}
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      <div>
+                                        <label className="text-[9.5px] font-medium text-slate-500 block truncate">
+                                          {t('tracking.heatCycleModal.tempLabel') || 'Nhiệt độ (°C)'}
+                                        </label>
+                                        <input
+                                          type="number"
+                                          placeholder={stg.stage === 'Q' ? 'VD: 1020' : 'VD: 540'}
+                                          value={stg.temp ?? ''}
+                                          onChange={(e) => updateHeatStep(stg.stage, 'temp', e.target.value)}
+                                          className="w-full h-7 px-2 text-xs font-mono font-bold border border-slate-300 focus:border-slate-900 bg-white rounded focus:outline-none placeholder:text-slate-300 placeholder:font-normal"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="text-[9.5px] font-medium text-slate-500 block truncate">
+                                          {t('tracking.heatCycleModal.timeLabel') || 'Thời gian (H)'}
+                                        </label>
+                                        <input
+                                          type="number"
+                                          step="0.1"
+                                          placeholder={stg.stage === 'Q' ? 'VD: 2' : 'VD: 5'}
+                                          value={stg.time ?? ''}
+                                          onChange={(e) => updateHeatStep(stg.stage, 'time', e.target.value)}
+                                          className="w-full h-7 px-2 text-xs font-mono font-bold border border-slate-300 focus:border-slate-900 bg-white rounded focus:outline-none placeholder:text-slate-300 placeholder:font-normal"
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {/* Quick Presets */}
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                                <Sparkles size={12} className="text-amber-500" />
+                                <span>{t('tracking.heatCycleModal.quickPresetsTitle') || 'NẠP NHANH CÔNG THỨC MẪU (QUICK PRESETS)'}</span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-5 gap-1.5">
+                                {HEAT_CYCLE_PRESETS.map((preset) => {
+                                  const recommended = isPresetRecommended(preset, refMaterial, refHardness);
+                                  return (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setFieldValues((prev) => ({ ...prev, [key]: preset.shorthand }));
+                                        playAudioCue('success');
+                                      }}
+                                      className={`px-2 py-1.5 rounded border text-left transition flex flex-col justify-between cursor-pointer ${
+                                        recommended
+                                          ? 'border-amber-400 bg-amber-50/70 ring-1 ring-amber-300 hover:border-amber-500'
+                                          : 'border-slate-200 hover:border-slate-800 bg-white hover:bg-slate-50'
+                                      }`}
+                                      title={`${preset.name}: ${preset.shorthand}`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1">
+                                        <p className="text-[10.5px] font-bold text-slate-900 truncate">{preset.name}</p>
+                                        {recommended && (
+                                          <span className="shrink-0 px-1 py-0.2 rounded bg-amber-500 text-white text-[8.5px] font-bold uppercase">
+                                            {t('tracking.heatCycleModal.recommended') || 'Đề xuất'}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-[9.5px] text-slate-500 font-mono truncate mt-0.5">{preset.hardness}</p>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* Technical Shorthand */}
+                            <p className="text-[11px] text-slate-500 font-mono truncate">
+                              {t('tracking.heatCycleModal.technicalShorthand') || 'Chuỗi kỹ thuật:'}{' '}
+                              <strong className="text-slate-800">
+                                {formatHeatCycleShorthand(heatSteps) || (t('tracking.heatCycleModal.uninitialized') || 'Chưa khởi tạo')}
+                              </strong>
+                            </p>
+                          </div>
+                        );
+                      })() : def.type === 'select' ? (
                         <select
                           value={fieldValues[key] || ''}
                           onChange={(e) =>

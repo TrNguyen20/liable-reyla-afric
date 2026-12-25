@@ -262,6 +262,7 @@
     "networkError": "サーバーに接続できません。",
     "sheetSyncError": "Googleシートへの書き込みに失敗しました: {error}。データは変更されていません — 再試行をクリック。",
     "syncSuccess": "Googleシートへ保存・記録しました: ロット {lotId}",
+    "savedLocally": "ロット {lotId} をローカル保存しました — Googleシートへ同期中",
     "btnCancel": "キャンセル",
     "btnSaving": "保存中…",
     "btnConfirm": "確認して保存",

@@ -257,15 +257,19 @@ describe("DYNAMO MES: Trilingual Standardization [VI] [EN] [JA] Test Suite", () 
   // TIER 3: CROSS-FEATURE INTERACTIONS & DOMAIN INVARIANTS ENFORCEMENT
   // ==========================================================================
   describe("Tier 3: Domain Invariants Enforcement", () => {
-    it("TC-I18N-T3-01: Bảo toàn nguyên vẹn 6 mã trạng thái Lean Andon công nghiệp (WAIT, TRANSIT, STOCKED, PASS, FAIL, PENDING)", () => {
+    it("TC-I18N-T3-01: Bảo toàn nguyên vẹn mã trạng thái Lean Andon công nghiệp và chuẩn Rule 10 (WAIT, HEAT, TRANSIT, DONE, STOCKED, PASS, FAIL)", () => {
       const trackingSrc = fs.readFileSync(trackingPath, "utf-8");
       const dsSrc = fs.readFileSync(designSystemPath, "utf-8");
 
       const requiredStatusCodes = ["WAIT", "TRANSIT", "STOCKED", "PASS", "FAIL", "PENDING"];
+      const activeRule10Codes = ["WAIT", "HEAT", "TRANSIT", "DONE", "STOCKED", "PASS", "FAIL"];
 
       // 1. Kiểm tra sự hiện diện của các mã trạng thái trong Design System
       for (const code of requiredStatusCodes) {
         expect(dsSrc, `Design System phải chứa mã trạng thái công nghiệp ${code}`).toContain(code);
+      }
+      // 2. tracking.tsx tuân thủ Rule 10 (loại bỏ PENDING khỏi QC verdict, bổ sung HEAT/DONE/TRANSIT)
+      for (const code of activeRule10Codes) {
         expect(
           trackingSrc,
           `Mã nguồn tracking.tsx phải chứa mã trạng thái công nghiệp ${code}`,
@@ -278,7 +282,8 @@ describe("DYNAMO MES: Trilingual Standardization [VI] [EN] [JA] Test Suite", () 
       expect(trackingSrc).toContain("STOCKED");
       expect(trackingSrc).toContain("PASS");
       expect(trackingSrc).toContain("FAIL");
-      expect(trackingSrc).toContain("PENDING");
+      expect(trackingSrc).toContain("HEAT");
+      expect(trackingSrc).toContain("DONE");
 
       // 3. Khẳng định trong các tệp từ điển, nếu có khóa thể hiện mã trạng thái thì không dịch sang từ ngoại ngữ khác
       for (const loc of locales) {

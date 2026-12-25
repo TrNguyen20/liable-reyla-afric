@@ -430,6 +430,8 @@
     "unauthorizedUpload": "アップロード権限がありません",
     "clickToViewOrEdit": "{title} ({count} 件) - 確認・編集",
     "optimizingImage": "画像 {name} を最適化中...",
+    "uploadingToDrive": "{name} を Google Drive にアップロード中...",
+    "driveUploadSuccess": "Google Drive にアップロードしました: {name}",
     "imageAdded": "画像を追加しました: {name}",
     "imageError": "この画像を処理できません",
     "fileOverSize": "ファイル {name} は 50KB ({size}KB) を超えています。Google Sheets を保護するため、Google Drive / OneDrive にアップロードしてリンクを貼り付けてください。",
@@ -486,6 +488,8 @@
   },
   "heatCycleModal": {
     "title": "熱処理サイクル図 (熱処理工程図)",
+    "recommended": "推奨",
+    "applyToSimilar": "同注文内の同一鋼種・同一硬度ロットにも適用",
     "readOnlyBadge": "閲覧専用",
     "lotPrefix": "ロット:",
     "hardnessPrefix": "要求硬度:",
@@ -516,5 +520,11 @@
       "dhaWorld": "DHA-WORLD",
       "skd61Soft": "SKD61 低硬度"
     }
+  },
+  "outbox": {
+    "pending": "同期中: {count}",
+    "failed": "同期エラー: {count} (再試行)",
+    "syncing": "Googleシートへバックグラウンド同期中",
+    "retryAll": "すべて再試行"
   }
 }

@@ -23,7 +23,10 @@ describe('UI/UX Graphite Wireframe Standardization (v2.2.0)', () => {
   });
 
   it('TC-UI-03: Cả 4 routes chính phải sở hữu huy hiệu định danh phân hệ thống nhất [1]..[4]', () => {
-    const tracking = fs.readFileSync(path.join(root, 'src', 'routes', 'tracking.tsx'), 'utf8');
+    const tracking =
+      fs.readFileSync(path.join(root, 'src', 'routes', 'tracking.tsx'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(root, 'src', 'components', 'tracking', 'tracking-toolbar.tsx'), 'utf8');
     const dashboard = fs.readFileSync(path.join(root, 'src', 'routes', 'dashboard.tsx'), 'utf8');
     const orders = fs.readFileSync(path.join(root, 'src', 'routes', 'orders.tsx'), 'utf8');
     const sync = fs.readFileSync(path.join(root, 'src', 'routes', 'sync.tsx'), 'utf8');
@@ -35,7 +38,10 @@ describe('UI/UX Graphite Wireframe Standardization (v2.2.0)', () => {
   });
 
   it('TC-UI-04: Sub-header của cả 4 routes phải đóng khung Wireframe Card chuẩn', () => {
-    const tracking = fs.readFileSync(path.join(root, 'src', 'routes', 'tracking.tsx'), 'utf8');
+    const tracking =
+      fs.readFileSync(path.join(root, 'src', 'routes', 'tracking.tsx'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(root, 'src', 'components', 'tracking', 'tracking-toolbar.tsx'), 'utf8');
     const dashboard = fs.readFileSync(path.join(root, 'src', 'routes', 'dashboard.tsx'), 'utf8');
     const orders = fs.readFileSync(path.join(root, 'src', 'routes', 'orders.tsx'), 'utf8');
     const sync = fs.readFileSync(path.join(root, 'src', 'routes', 'sync.tsx'), 'utf8');

@@ -5,6 +5,14 @@ import * as path from 'path';
 describe('Column Configuration & UI/UX Optimization Suite (TDD)', () => {
   const rootDir = path.resolve(__dirname, '../../');
   const trackingTsxPath = path.join(rootDir, 'src/routes/tracking.tsx');
+  const columnSpecsPath = path.join(rootDir, 'src/components/tracking/column-specs.ts');
+  const toolbarPath = path.join(rootDir, 'src/components/tracking/tracking-toolbar.tsx');
+  const readTrackingSource = () =>
+    fs.readFileSync(trackingTsxPath, 'utf-8') +
+    '\n' +
+    fs.readFileSync(columnSpecsPath, 'utf-8') +
+    '\n' +
+    fs.readFileSync(toolbarPath, 'utf-8');
   const modalPath = path.join(rootDir, 'src/components/tracking/column-config-modal.tsx');
 
   it('TC-CCO-01: Component ColumnConfigModal tồn tại và tuân thủ Floating Window rounded-xl', () => {
@@ -32,13 +40,13 @@ describe('Column Configuration & UI/UX Optimization Suite (TDD)', () => {
   });
 
   it('TC-CCO-03: Ô Search có pr-9 text-ellipsis/truncate và kbd có pointer-events-none', () => {
-    const trackingCode = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const trackingCode = readTrackingSource();
     expect(trackingCode).toMatch(/pr-9/);
     expect(trackingCode).toMatch(/pointer-events-none/);
   });
 
   it('TC-CCO-04: Cột Phiếu A4 được mở rộng lên 64px, căn giữa và có đổ bóng ngăn cách', () => {
-    const trackingCode = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const trackingCode = readTrackingSource();
     // Độ rộng mặc định và min của ticket phải là 64px
     expect(trackingCode).toContain('ticket: 64');
     expect(trackingCode).toMatch(/shadow-\[-6px_0_12px_-4px/);
@@ -68,7 +76,7 @@ describe('Column Configuration & UI/UX Optimization Suite (TDD)', () => {
   });
 
   it('TC-CCO-09: Mở rộng kích thước cột vat_lieu, do_cung, ngay_gui_qt, cty_qt chống cắt tiêu đề', () => {
-    const trackingCode = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const trackingCode = readTrackingSource();
     expect(trackingCode).toMatch(/vat_lieu:\s*105/);
     expect(trackingCode).toMatch(/do_cung:\s*110/);
     expect(trackingCode).toMatch(/ngay_gui_qt:\s*115/);
@@ -82,13 +90,13 @@ describe('Column Configuration & UI/UX Optimization Suite (TDD)', () => {
   });
 
   it('TC-CCO-11: Toolbar 1 tầng tinh gọn min-h-[36px] tích hợp đầy đủ công cụ và không chia tầng', () => {
-    const trackingCode = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const trackingCode = readTrackingSource();
     expect(trackingCode).toContain('min-h-[36px]');
     expect(trackingCode).toContain('1-Tier');
   });
 
   it('TC-CCO-12: Tab ⭐ Tùy chỉnh luôn cố định trên thanh segmented control', () => {
-    const trackingCode = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const trackingCode = readTrackingSource();
     // Tab CUSTOM luôn nằm trong mảng các view cố định
     expect(trackingCode).toMatch(/'VENDOR_QC',\s*'CUSTOM'/);
   });

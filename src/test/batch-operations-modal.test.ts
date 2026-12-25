@@ -166,8 +166,9 @@ describe('Batch Operations Modal Suite (Idea 2 - TDD)', () => {
     });
 
     it('TC-BOM-08: verifies clean label standardization (clean tab, Chứng chỉ QT without CO/CQ, refined subtexts, no superfluous tags)', () => {
+      const helpersFilePath = path.resolve(__dirname, '../components/tracking/batch-ops/batch-ops-helpers.ts');
       if (fs.existsSync(modalFilePath)) {
-        const modalSrc = fs.readFileSync(modalFilePath, 'utf-8');
+        const modalSrc = fs.readFileSync(modalFilePath, 'utf-8') + '\n' + fs.readFileSync(helpersFilePath, 'utf-8');
         // Clean labels
         expect(modalSrc).toContain("label: '📎 Tài liệu'");
         expect(modalSrc).not.toContain("label: '📎 Tài liệu (4)'");

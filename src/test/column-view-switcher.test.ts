@@ -244,7 +244,10 @@ describe('Column View Switcher Suite (4 Tab Góc Nhìn Cột - TDD)', () => {
 
   it('TC-CVS-05: tracking.tsx phải chứa mã tích hợp Column View Switcher và persistence', () => {
     expect(fs.existsSync(trackingTsxPath)).toBe(true);
-    const trackingCode = fs.readFileSync(trackingTsxPath, 'utf-8');
+    const trackingCode =
+      fs.readFileSync(trackingTsxPath, 'utf-8') +
+      '\n' +
+      fs.readFileSync(path.join(rootDir, 'src/components/tracking/tracking-toolbar.tsx'), 'utf-8');
 
     // Phải có định nghĩa hoặc import ColumnView
     expect(trackingCode).toContain('ColumnView');

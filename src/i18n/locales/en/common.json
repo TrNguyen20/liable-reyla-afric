@@ -262,6 +262,7 @@
     "networkError": "Cannot connect to server.",
     "sheetSyncError": "Failed to write to Google Sheet: {error}. Data unchanged — click Retry.",
     "syncSuccess": "Saved and recorded to Google Sheet: lot {lotId}",
+    "savedLocally": "Saved locally for lot {lotId} — syncing to Google Sheet",
     "btnCancel": "Cancel",
     "btnSaving": "Saving…",
     "btnConfirm": "Confirm & Save",

@@ -430,6 +430,8 @@
     "unauthorizedUpload": "Chưa được phân quyền tải lên",
     "clickToViewOrEdit": "{title} ({count} tệp) - Bấm để xem hoặc chỉnh sửa",
     "optimizingImage": "Đang tối ưu ảnh {name}...",
+    "uploadingToDrive": "Đang tải {name} lên Google Drive...",
+    "driveUploadSuccess": "Đã tải lên Google Drive: {name}",
     "imageAdded": "Đã thêm ảnh: {name}",
     "imageError": "Không thể xử lý hình ảnh này",
     "fileOverSize": "Tệp {name} vượt quá 50KB ({size}KB). Để bảo vệ dữ liệu Google Sheets, vui lòng tải tệp lên Google Drive/OneDrive và dán liên kết vào ô bên dưới.",
@@ -485,7 +487,9 @@
     "selectProgressTooltip": "Chọn tiến độ xử lý của NCC"
   },
   "heatCycleModal": {
-    "title": "GIÃN ĐỒ NHIỆT (CHU TRÌNH NHIỆT LUYỆN)",
+    "title": "GIẢN ĐỒ NHIỆT (CHU TRÌNH NHIỆT LUYỆN)",
+    "recommended": "Đề xuất",
+    "applyToSimilar": "Áp dụng cho các lô cùng mác thép & độ cứng trong đơn hàng",
     "readOnlyBadge": "CHỈ XEM",
     "lotPrefix": "Lô:",
     "hardnessPrefix": "Yêu cầu độ cứng:",
@@ -516,5 +520,11 @@
       "dhaWorld": "DHA-WORLD",
       "skd61Soft": "SKD61 Mềm"
     }
+  },
+  "outbox": {
+    "pending": "Đang đồng bộ: {count}",
+    "failed": "Lỗi đồng bộ: {count} (Thử lại)",
+    "syncing": "Đang đồng bộ nền lên Google Sheets",
+    "retryAll": "Thử lại tất cả"
   }
 }

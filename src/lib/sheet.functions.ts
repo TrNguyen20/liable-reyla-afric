@@ -27,7 +27,7 @@ export const fetchScopedSheet = createServerFn({ method: 'POST' })
       role = 'viewer';
     }
     const { getLiveServerDataset } = await import('./server-dataset');
-    const r = await getLiveServerDataset(Boolean(data?.forceGoogle));
+    const r = await getLiveServerDataset(Boolean(data?.forceGoogle), data?.url);
     const items = scopeItemsForRole(r.items, role);
     const payload: ScopedSheetResult = {
       items,
@@ -40,10 +40,34 @@ export const fetchScopedSheet = createServerFn({ method: 'POST' })
       estimatedDue: 0,
       badDates: 0,
     };
-    // Returning standard Response bypasses Seroval 16MB buffer limit and enables streaming / compression
-    return new Response(JSON.stringify(payload), {
+
+    // Stream & gzip-compress large 32k-50k row payloads to bypass Vercel's 4.5MB non-streamed cap
+    const jsonText = JSON.stringify(payload);
+    const encoder = new TextEncoder();
+    const rawStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const CHUNK_CHARS = 65536;
+        for (let offset = 0; offset < jsonText.length; offset += CHUNK_CHARS) {
+          controller.enqueue(encoder.encode(jsonText.slice(offset, offset + CHUNK_CHARS)));
+        }
+        controller.close();
+      },
+    });
+
+    if (typeof CompressionStream !== 'undefined') {
+      const compressedStream = rawStream.pipeThrough(new CompressionStream('gzip'));
+      return new Response(compressedStream, {
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Encoding': 'gzip',
+          'Vary': 'Accept-Encoding',
+        },
+      });
+    }
+
+    return new Response(rawStream, {
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/json; charset=utf-8',
       },
     });
   });
