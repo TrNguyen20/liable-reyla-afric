@@ -129,14 +129,16 @@ describe('Lot Detail Modal Floating Window (v2.8.0) Specification Suite (TDD)', 
   });
 
   it('TC-LDM-10: Tên file tệp đính kèm tự động đồng bộ theo lotCode (ma_hang.pdf)', () => {
-    const modalCode = fs.readFileSync(modalPath, 'utf-8');
+    const hoverPreviewPath = path.join(rootDir, 'src/components/tracking/lot-detail/attachment-hover-preview.tsx');
+    const modalCode = fs.readFileSync(modalPath, 'utf-8') + '\n' + fs.readFileSync(hoverPreviewPath, 'utf-8');
 
     // Truyền mã hàng hoặc lotCode vào parseAttachments để đồng bộ tên file
     expect(modalCode).toMatch(/parseAttachments\([^,]+,\s*(?:item\.ma_hang|lotCode)/);
   });
 
   it('TC-LDM-11: Cửa sổ xem trước HoverCard nhúng trực tiếp iframe xem trước tài liệu văn bản với transformToPreviewUrl và nút Tải về / Mở tab mới', () => {
-    const modalCode = fs.readFileSync(modalPath, 'utf-8');
+    const hoverPreviewPath = path.join(rootDir, 'src/components/tracking/lot-detail/attachment-hover-preview.tsx');
+    const modalCode = fs.readFileSync(modalPath, 'utf-8') + '\n' + fs.readFileSync(hoverPreviewPath, 'utf-8');
 
     // Iframe nhúng preview trực tiếp nội dung văn bản
     expect(modalCode).toMatch(/<iframe[^>]*src=\{transformToPreviewUrl/);
