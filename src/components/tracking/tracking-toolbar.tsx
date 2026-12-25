@@ -72,7 +72,7 @@ export function TrackingToolbar({
 
   return (
     /* Unified Operational Action Bar - 1-Tier Compact Industrial Bar Layout */
-    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xs border border-border bg-card/90 px-2.5 lg:px-3 py-1.5 shadow-2xs text-xs shrink-0 min-h-[36px]">
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xs border border-border bg-card/90 px-3 py-1.5 shadow-2xs text-xs shrink-0 min-h-[36px]">
       {/* Cụm Trái: Điều hướng Route, Tìm kiếm Toàn cục, 6 Góc nhìn Cột (luôn có CUSTOM) */}
       <div className="flex flex-wrap items-center gap-1.5 lg:gap-2 min-w-0">
         <span className="font-mono text-xs font-black tracking-wider uppercase text-foreground shrink-0">
