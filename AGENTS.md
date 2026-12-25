@@ -31,7 +31,7 @@
 >    - *Đã dọn dẹp*: `/materials` và `/audit-costs` đã bị loại bỏ hoàn toàn.
 > 5. **Automated Enforcement**: All UI modifications must pass `src/test/design-system-compliance.test.ts` and `src/test/app-routing.test.tsx` on `npm test`.
 > 6. **36-Column Google Sheets Schema & Timestamp Sorting**: All date columns (`ngay_tao`, `ngay_gui_qt`, `ncc_ngay_qt`, `ncc_ngay_tra_qt`, `han_tra`) MUST sort chronologically using Epoch numeric timestamps (`parseFlexibleDate(val)?.getTime() ?? 0`). Default grid sort is `ngay_tao` descending (`desc`).
-> 7. **7 Immutable Master Columns (Strictly Read-Only)**: The following 7 columns are master identifiers and MUST NEVER be editable from the webapp table: `ma_hang`, `ngay_tao`, `quoc_gia`, `phong_sx`, `doi_tuong_hang`, `id_ma_hang`, and `cty_qt`. All other columns, including 12 vendor columns (`ncc_*`), support hover `PenLine` inline edit.
+> 7. **7 Immutable Master Columns (Strictly Read-Only)**: The following 7 columns are master identifiers and MUST NEVER be editable from the webapp table: `ma_hang`, `ngay_tao`, `quoc_gia`, `phong_sx`, `doi_tuong_hang`, `id_ma_hang` (Google Sheets header alias: `ID_MaHang`), and `cty_qt`. All other columns, including 12 vendor columns (`ncc_*`), support hover `PenLine` inline edit.
 > 8. **DIPS v1.0 Industrial Print Standard (v2.8.0)**:
 >    - **Phân định 2 khổ giấy A4**: Bảng kê tổng hợp nhiều cột (Manifest) bắt buộc dùng A4 Ngang (`@page { size: A4 landscape; margin: 8mm 10mm; }`). Phiếu giao nhận & lệnh gia công (Job Tickets) bắt buộc dùng A4 Dọc (`@page { size: A4 portrait; margin: 8mm 10mm; }`).
 >    - **Dồn nội dung lên đỉnh (Top-aligned)**: Nội dung phiếu luôn dồn khít lên phía trên (`justify-start`), giữ nguyên khung A4 chuẩn (`min-h/max-h` 297mm, `aspect-[210/297]`), tuyệt đối không dùng `justify-between` làm phân tán khoảng cách thưa thớt.
@@ -89,6 +89,19 @@ Người dùng có thể yêu cầu chỉ định nhanh subagent thông qua ngô
 - `"Kiểm tra cấu hình deploy Vercel..."` ➔ Tự động kích hoạt `deployment-expert`.
 - `"Thử nghiệm refactor nhánh riêng..."` ➔ Tự động kích hoạt `self` (`branch`).
 <!-- SUBAGENT_PROTOCOL:END -->
+
+<!-- GSHEETS_FAST_INGEST:BEGIN -->
+> [!IMPORTANT]
+> ### ⚡ DYNAMO MES — GOOGLE SHEETS FAST-INGEST & 50K-ROW STANDARD (`gsheets-fast-ingest`)
+> Mọi tác vụ liên quan đến nhập/ghi dữ liệu từ Webapp xuống Google Sheets, chỉnh sửa `Code.gs`, tối ưu bảng 32.000–50.000 dòng, hoặc gọi `@[plugin:gsheets]` BẮT BUỘC đọc và tuân thủ:
+> 👉 [`.agents/skills/gsheets-fast-ingest/SKILL.md`](./.agents/skills/gsheets-fast-ingest/SKILL.md)
+>
+> **Các quy chuẩn bất biến (Invariants):**
+> 1. **Cấm `read-all` trên bảng dữ liệu chính (~32k–50k dòng)**: Khi dùng `gsheets` CLI, TUYỆT ĐỐI CẤM `gsheets readonly read-all` hoặc ghi đè toàn bảng; bắt buộc đọc cột/dải hẹp và gom mọi thao tác ghi qua `gsheets mutate batch` (dùng field `"data"`, không dùng `"values"`) hoặc `gsheets mutate raw-batch`.
+> 2. **Optimistic UI (< 16ms) + Coalescing Outbox**: Mọi form/inline-edit/batch trên Webapp cập nhật state + IndexedDB theo key/delta ngay lập tức, gom patch 250ms thành 1 request `batchUpdateLots` qua Server Function tới `Code.gs`; nghiêm cấm chặn modal chờ GAS hoặc bắn vòng lặp N+1 request.
+> 3. **Giới hạn Vercel 4.5 MB & GAS `CacheService` 100 KB**: API đọc toàn bảng (`fetchScopedSheet`) bắt buộc stream + nén gzip; file upload mới qua `DriveApp` (`uploadAttachment`) giới hạn ≤ 3 MB/tệp và chỉ lưu URL Drive vào ô Sheet (vẫn giữ tương thích ngược render chuỗi `data:` cũ và giữ nguyên chuỗi vector `ncc_giando`).
+> 4. **Đồng bộ `Code.gs` `O(1)`**: Chỉ mục `ID_Key -> rowNumber` trong `Code.gs` phải chia **32 hash buckets** trong `CacheService` (không vượt 100 KB/key) và chỉ đọc duy nhất 1 cột khóa chính khi rebuild cache; nghiêm cấm `getDataRange().getValues()` khi ghi.
+<!-- GSHEETS_FAST_INGEST:END -->
 
 <!-- MES_I18N_INVARIANTS:BEGIN -->
 > [!IMPORTANT]
