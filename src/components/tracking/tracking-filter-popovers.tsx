@@ -10,12 +10,14 @@ export function DistinctValueFilterPopover({
   selected = [],
   onChange,
   counts,
+  labelMap,
 }: {
   title: string;
   values: string[];
   selected?: string[] | undefined;
   onChange: (newSelected: string[]) => void;
   counts?: Record<string, number> | undefined;
+  labelMap?: Record<string, string> | undefined;
 }) {
   const [search, setSearch] = useState('');
   const safeSelected = selected ?? [];
@@ -89,7 +91,7 @@ export function DistinctValueFilterPopover({
                     onChange={() => toggleItem(val)}
                     className="size-3.5 rounded-xs border-border text-primary focus:ring-primary accent-primary cursor-pointer"
                   />
-                  <span className="truncate">{val || '(Trống)'}</span>
+                  <span className="truncate">{labelMap?.[val] ?? (val || '(Trống)')}</span>
                 </div>
                 {count !== undefined && (
                   <span className="text-[10px] text-muted-foreground tabular-nums shrink-0">

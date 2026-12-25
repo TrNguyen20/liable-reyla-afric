@@ -54,7 +54,9 @@ describe('Tracking Grid Enhancements & Bug Fixes Suite', () => {
       '\n' +
       fs.readFileSync(path.resolve(__dirname, '../components/tracking/column-specs.ts'), 'utf-8') +
       '\n' +
-      fs.readFileSync(path.resolve(__dirname, '../components/tracking/tracking-toolbar.tsx'), 'utf-8');
+      fs.readFileSync(path.resolve(__dirname, '../components/tracking/tracking-toolbar.tsx'), 'utf-8') +
+      '\n' +
+      fs.readFileSync(path.resolve(__dirname, '../components/tracking/tracking-pagination-bar.tsx'), 'utf-8');
 
     it('includes 500 and 1000 in PAGE_SIZES pagination options', () => {
       expect(trackingTsx).toMatch(/PAGE_SIZES\s*=\s*\[[^\]]*500[^\]]*1000[^\]]*\]/);

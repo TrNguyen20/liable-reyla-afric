@@ -132,6 +132,8 @@ import {
   HeaderFilterCell,
 } from '@/components/tracking/tracking-filter-popovers';
 import { TrackingToolbar } from '@/components/tracking/tracking-toolbar';
+import { TrackingPaginationBar } from '@/components/tracking/tracking-pagination-bar';
+import { TrackingBatchDock } from '@/components/tracking/tracking-batch-dock';
 import {
   useTrackingFilters,
   normalizeVendorQcVerdict,
@@ -2026,6 +2028,11 @@ function Tracking() {
                         selected={filters.vendorQcVerdicts}
                         onChange={(selected) => setFilters((f) => ({ ...f, vendorQcVerdicts: selected }))}
                         counts={counts.vendorQc}
+                        labelMap={{
+                          PASS: t('tracking.grid.qcPass') || 'PASS (Đạt)',
+                          FAIL: t('tracking.grid.qcFail') || 'FAIL (Không đạt)',
+                          UNSET: t('tracking.lotDetail.qcNotInspected') || '— Chưa nghiệm thu —',
+                        }}
                       />
                     </HeaderFilterCell>
                   )}
@@ -3097,176 +3104,38 @@ function Tracking() {
             </table>
           </div>
 
-          {/* Minimal Pagination Bar (Chiến lược 4) */}
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-t border-border bg-secondary/35 px-3.5 py-2 text-[11px] text-muted-foreground">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="font-mono tabular-nums text-foreground/90 font-medium bg-background/80 px-2.5 py-1 rounded-xs border border-border/60 shadow-2xs">
-                {t('orders.telemetry.viewing') || 'Đang xem'} <b className="text-foreground">{number(rows.length ? tablePage * pageSize + 1 : 0)}</b> –{' '}
-                <b className="text-foreground">{number(Math.min((tablePage + 1) * pageSize, rows.length))}</b> /{' '}
-                <span className="font-bold text-foreground">{number(rows.length)}</span> {t('common.units.lots') || 'lô'}
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-muted-foreground font-medium">Hiển thị:</span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setTablePage(0);
-                  }}
-                  className="rounded-xs border border-input bg-background px-2.5 py-1 text-[11px] text-foreground font-mono focus:outline-hidden focus:ring-1 focus:ring-primary shadow-2xs cursor-pointer"
-                >
-                  {PAGE_SIZES.map((n) => (
-                    <option key={n} value={n}>
-                      {n} dòng
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={tablePage === 0}
-                onClick={() => {
-                  setTablePage((p) => Math.max(0, p - 1));
-                  playAudioCue('beep');
-                }}
-                title={t('common.pagination.prev') || 'Trang trước'}
-                className="inline-flex items-center gap-1 rounded-xs border border-border/80 bg-background px-2.5 py-1 font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed hover:bg-secondary transition-all cursor-pointer shadow-2xs active:scale-98 touch-manipulation"
-              >
-                <ChevronLeft size={13} />
-                <span>{t('common.pagination.prev') || 'Trang trước'}</span>
-                <kbd className="hidden md:inline-block text-[9px] px-1 py-0.2 bg-muted text-muted-foreground rounded border border-border/60 font-mono">
-                  Alt+←
-                </kbd>
-              </button>
-
-              <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs bg-background border border-border/70 font-mono text-[11px] shadow-2xs">
-                <span className="text-muted-foreground font-sans">{t('common.pagination.page') || 'Trang'}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={Math.max(1, totalPages)}
-                  value={jumpPageInput}
-                  onChange={(e) => setJumpPageInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleJumpPage();
-                  }}
-                  onBlur={handleJumpPage}
-                  className="w-12 h-6 px-1 text-center font-bold font-mono text-xs rounded-xs border border-border bg-card text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                  aria-label={t('common.pagination.page') || 'Nhập số trang'}
-                />
-                <span className="text-muted-foreground/60">/</span>
-                <span className="font-semibold text-muted-foreground">{number(totalPages)}</span>
-              </span>
-
-              <button
-                type="button"
-                disabled={tablePage + 1 >= totalPages}
-                onClick={() => {
-                  setTablePage((p) => Math.min(totalPages - 1, p + 1));
-                  playAudioCue('beep');
-                }}
-                title={t('common.pagination.next') || 'Trang sau'}
-                className="inline-flex items-center gap-1 rounded-xs border border-border/80 bg-background px-2.5 py-1 font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed hover:bg-secondary transition-all cursor-pointer shadow-2xs active:scale-98 touch-manipulation"
-              >
-                <span>{t('common.pagination.next') || 'Trang sau'}</span>
-                <ChevronRight size={13} />
-                <kbd className="hidden md:inline-block text-[9px] px-1 py-0.2 bg-muted text-muted-foreground rounded border border-border/60 font-mono">
-                  Alt+→
-                </kbd>
-              </button>
-            </div>
-          </div>
+          {/* Minimal Pagination Bar - Zero-Gap shrink-0 bottom anchor */}
+          <TrackingPaginationBar
+            totalFilteredRows={rows.length}
+            tablePage={tablePage}
+            pageSize={pageSize}
+            totalPages={totalPages}
+            jumpPageInput={jumpPageInput}
+            onChangePageSize={(size) => {
+              setPageSize(size);
+              setTablePage(0);
+            }}
+            onChangePage={setTablePage}
+            onChangeJumpInput={setJumpPageInput}
+            onJumpPage={handleJumpPage}
+          />
         </div>
       </div>
 
-      {/* Proposal 2 & 5: Floating Bulk Action Bar - Monozukuri Control Dock (TASK-008) */}
-      {selectedLots.size > 0 && (
-        <aside
-          aria-label={t('tracking.batch.title') || 'Thao tác hàng loạt'}
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-45 flex flex-wrap items-center gap-2.5 rounded-xs border border-border/80 bg-card/98 px-4 py-2 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-bottom-4 text-xs max-w-[calc(100vw-1.5rem)]"
-        >
-          {/* Segment 1: Selected Count & Telemetry */}
-          <div className="flex items-center gap-2.5 pr-3 border-r border-border/80">
-            <span className="flex h-6 w-6 items-center justify-center rounded-xs bg-primary text-[11px] font-mono font-black text-primary-foreground shadow-2xs">
-              {selectedLots.size}
-            </span>
-            <div className="flex flex-col">
-              <span className="text-xs font-bold text-foreground leading-tight">
-                {t('tracking.batch.selected', { count: selectedLots.size }) || `${selectedLots.size} lô được chọn`}
-              </span>
-              <span className="text-[10px] font-mono text-muted-foreground leading-tight">
-                {number(selectedSummary.qty)} {t('common.units.items') || 'chi tiết'} • {number(Math.round(selectedSummary.kg * 10) / 10)} kg
-              </span>
-            </div>
-          </div>
-
-          {/* Segment 2: Production Actions */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setBulkEditOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xs bg-primary px-3 py-1.5 text-xs font-bold text-primary-foreground hover:bg-primary/90 transition-all cursor-pointer shadow-xs active:scale-98"
-            >
-              <PenLine size={13} />
-              <span>{t('tracking.batch.title') || 'Sửa hàng loạt'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setBatchPrintOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xs border border-border/80 bg-secondary/80 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary hover:border-border transition-all cursor-pointer shadow-2xs active:scale-98"
-            >
-              <Printer size={13} className="text-primary/80" />
-              <span>{t('tracking.batch.printTickets') || 'In phiếu A4'} ({selectedLots.size})</span>
-            </button>
-          </div>
-
-          <div className="h-4 w-px bg-border/80 hidden sm:block" />
-
-          {/* Segment 3: Data & Export Operations */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => exportCsv(true)}
-              className="inline-flex items-center gap-1.5 rounded-xs border border-border/80 bg-secondary/80 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary hover:border-border transition-all cursor-pointer shadow-2xs active:scale-98"
-            >
-              <Download size={13} className="text-primary/80" />
-              <span>{t('common.exportCsv') || 'Xuất CSV'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={copySelectedIds}
-              className="inline-flex items-center gap-1.5 rounded-xs border border-border/80 bg-secondary/80 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary hover:border-border transition-all cursor-pointer shadow-2xs active:scale-98"
-            >
-              <Copy size={13} className="text-muted-foreground" />
-              <span>{t('common.copy') || 'Copy mã'}</span>
-            </button>
-          </div>
-
-          <div className="h-4 w-px bg-border/80" />
-
-          {/* Segment 4: Clear Selection CTA with Esc Badge */}
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedLots(new Set());
-              playAudioCue('pop');
-            }}
-            className="inline-flex items-center gap-1 rounded-xs px-2 py-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors cursor-pointer"
-            title={t('tracking.batch.deselectAll') || 'Bỏ chọn toàn bộ (Phím tắt: Esc)'}
-          >
-            <X size={15} />
-            <kbd className="hidden md:inline-block text-[9px] px-1 py-0.2 bg-muted text-muted-foreground rounded border border-border/60 font-mono">
-              Esc
-            </kbd>
-          </button>
-        </aside>
-      )}
+      {/* Proposal 2 & 5: Floating Bulk Action Bar - Monozukuri Control Dock */}
+      <TrackingBatchDock
+        selectedCount={selectedLots.size}
+        selectedQty={selectedSummary.qty}
+        selectedKg={selectedSummary.kg}
+        onBulkEdit={() => setBulkEditOpen(true)}
+        onBatchPrint={() => setBatchPrintOpen(true)}
+        onExportSelected={() => exportCsv(true)}
+        onCopyIds={copySelectedIds}
+        onClearSelection={() => {
+          setSelectedLots(new Set());
+          playAudioCue('pop');
+        }}
+      />
 
       {/* Proposal 2: Smart Bulk Edit Modal */}
       {bulkEditOpen && (
